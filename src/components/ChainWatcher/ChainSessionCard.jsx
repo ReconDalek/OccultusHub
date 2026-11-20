@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSession } from '../../hooks/useSession'
 import {
-  apiGet, apiSend, card, sectionTitle, fmtLongDuration, tctInputToUnix,
+  apiGet, apiSend, card, sectionTitle, fmtLongDuration, tctInputToUnix, unixToTctInput,
   fmtSlotDay, fmtSlotTime, fmtSlotTimeLocal, fmtSlotDayLocal, localDayDiffers,
   TARGET_LENGTHS,
 } from './chainWatcherUtils'
@@ -38,6 +38,9 @@ export default function ChainSessionCard({ factionId, session, error: loadError,
   const [targetLength, setTargetLength] = useState('')
   const [estimate, setEstimate] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [editAt, setEditAt] = useState('')
+  const [editTarget, setEditTarget] = useState('')
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now() / 1000), 1000)
@@ -98,6 +101,51 @@ export default function ChainSessionCard({ factionId, session, error: loadError,
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }, [factionId, scheduleAt, targetLength, onChanged])
 
+  const beginEdit = useCallback(() => {
+    if (!session) return
+    setEditAt(unixToTctInput(session.scheduled_start))
+    setEditTarget(session.target_length ? String(session.target_length) : '')
+    setError(null); setInfo(null)
+    setEditing(true)
+  }, [session])
+
+  const cancelEdit = useCallback(() => {
+    setEditing(false); setEditAt(''); setEditTarget('')
+  }, [])
+
+  // Shifts don't move with the session — they're just hour slots a member
+  // claimed, independent of any one chain watch. Pushing the start later can
+  // strand already-claimed shifts before the chain actually begins; pulling
+  // it earlier or leaving it alone never loses anything, so only that one
+  // direction needs a confirmation before we touch the schedule.
+  const saveEdit = useCallback(async () => {
+    if (!session || !editAt) return
+    const newStart = tctInputToUnix(editAt)
+
+    if (newStart > session.scheduled_start) {
+      const nowSecs = Date.now() / 1000
+      const stranded = (shifts || []).filter(
+        (s) => s.torn_user_id && s.slot_start >= nowSecs && s.slot_start < newStart
+      )
+      if (stranded.length > 0) {
+        const plural = stranded.length === 1 ? '' : 's'
+        const ok = window.confirm(
+          `${stranded.length} claimed watch shift${plural} fall before this new start time and will be stranded — the chain won't have begun yet when they're due. Shifts won't be changed or removed automatically. Move it anyway?`
+        )
+        if (!ok) return
+      }
+    }
+
+    setBusy(true); setError(null); setInfo(null)
+    try {
+      const body = { scheduled_start: newStart }
+      body.target_length = editTarget ? parseInt(editTarget, 10) : null
+      await apiSend(`/api/chain-watcher/session/${session.id}`, 'PUT', body)
+      setEditing(false)
+      await onChanged()
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }, [session, editAt, editTarget, shifts, onChanged])
+
   const endWatch = useCallback(async () => {
     if (!session) return
     setBusy(true); setError(null); setInfo(null)
@@ -155,10 +203,46 @@ export default function ChainSessionCard({ factionId, session, error: loadError,
           </p>
         )}
         {displayError && <p style={{ color: '#f87171', fontSize: 13, marginTop: 8 }}>{displayError}</p>}
-        {isLeader && (
+        {isLeader && !editing && (
           <div className="flex" style={{ gap: 8, marginTop: 10 }}>
             <button onClick={startNow} disabled={busy} style={primaryBtn}>Start now</button>
+            <button onClick={beginEdit} disabled={busy} style={secondaryBtn}>Edit</button>
             <button onClick={endWatch} disabled={busy} style={secondaryBtn}>Cancel</button>
+          </div>
+        )}
+        {isLeader && editing && (
+          <div className="flex items-center" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+            <span style={{ color: 'var(--text-faint)', fontSize: 12 }}>New start (TCT)</span>
+            <input
+              type="datetime-local"
+              value={editAt}
+              onChange={(e) => setEditAt(e.target.value)}
+              style={{
+                fontSize: 13, padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.04)',
+                color: '#f4f4f5', border: '1px solid var(--border-subtle)',
+              }}
+            />
+            {editAt && (
+              <span style={{ color: 'var(--text-faint)', fontSize: 11.5 }}>
+                = {fmtSlotDayLocal(tctInputToUnix(editAt))} {fmtSlotTimeLocal(tctInputToUnix(editAt))} local
+              </span>
+            )}
+            <span style={{ color: 'var(--text-faint)', fontSize: 12 }}>Target</span>
+            <select
+              value={editTarget}
+              onChange={(e) => setEditTarget(e.target.value)}
+              style={{
+                fontSize: 13, padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.04)',
+                color: '#f4f4f5', border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <option value="">No target</option>
+              {TARGET_LENGTHS.map((t) => (
+                <option key={t} value={t}>{t.toLocaleString()}</option>
+              ))}
+            </select>
+            <button onClick={saveEdit} disabled={busy || !editAt} style={primaryBtn}>Save</button>
+            <button onClick={cancelEdit} disabled={busy} style={secondaryBtn}>Cancel edit</button>
           </div>
         )}
       </div>

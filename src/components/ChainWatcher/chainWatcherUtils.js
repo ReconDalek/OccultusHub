@@ -141,6 +141,14 @@ export function tctInputToUnix(value) {
   return Math.floor(Date.UTC(y, m - 1, d, hh, mm) / 1000)
 }
 
+// Inverse of tctInputToUnix — prefills a datetime-local input with a unix
+// timestamp's TCT (UTC) wall-clock value, not the browser's own local time.
+export function unixToTctInput(ts) {
+  const d = new Date(ts * 1000)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+}
+
 // Given the shifts claimed for a faction (sorted by slot_start) and "now",
 // works out who's watching right now and who takes over next — collapsing
 // consecutive hours held by the same person so a back-to-back sign-up

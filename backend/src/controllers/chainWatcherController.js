@@ -176,6 +176,69 @@ export async function scheduleSession(request, env, user) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PUT /api/chain-watcher/session/:id  { scheduled_start?, target_length? }
+// Leadership-only. Edits a still-'scheduled' session's start time and/or
+// target — nothing else. Does not touch chain_watch_shifts at all: moving the
+// start later can leave shift sign-ups stranded before the chain actually
+// begins, but that's surfaced as a warning in the frontend (which has the
+// shift list already) before it calls this, not handled here. If the new
+// time has already passed, the session goes active immediately, same as
+// scheduleSession does for a same-faction POST.
+// ─────────────────────────────────────────────────────────────────────────────
+export async function rescheduleSession(request, env, user) {
+  try {
+    const match = new URL(request.url).pathname.match(/\/api\/chain-watcher\/session\/(?<id>\d+)$/);
+    const id = match?.groups?.id;
+    if (!id) return errorResponse('Invalid session id', 400);
+
+    const session = await env.DB.prepare(
+      `SELECT * FROM chain_watch_sessions WHERE id = ? AND status = 'scheduled'`
+    ).bind(id).first();
+    if (!session) return errorResponse('Session not found or not scheduled', 404);
+
+    const body = await request.json();
+
+    let targetLength = session.target_length;
+    if (body.target_length !== undefined) {
+      if (body.target_length === null) {
+        targetLength = null;
+      } else {
+        const t = parseInt(body.target_length, 10);
+        if (!TARGET_LENGTHS.includes(t)) return errorResponse('Invalid target_length', 400);
+        targetLength = t;
+      }
+    }
+
+    let scheduledStart = session.scheduled_start;
+    if (body.scheduled_start !== undefined) {
+      const ts = parseInt(body.scheduled_start, 10);
+      if (!ts) return errorResponse('Invalid scheduled_start', 400);
+      scheduledStart = ts;
+    }
+
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const startsNow = scheduledStart <= nowSecs;
+
+    await env.DB.prepare(
+      `UPDATE chain_watch_sessions
+       SET scheduled_start = ?, target_length = ?, status = ?, started_at = ?
+       WHERE id = ?`
+    ).bind(
+      scheduledStart,
+      targetLength,
+      startsNow ? 'active' : 'scheduled',
+      startsNow ? nowSecs : null,
+      id
+    ).run();
+
+    return jsonResponse({ success: true });
+  } catch (err) {
+    console.error('rescheduleSession error:', err);
+    return errorResponse('Failed to reschedule chain watch', 500);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // GET /api/chain-watcher/target-estimate?faction_id=X&target=Y — leadership-
 // only. Estimated time to reach a target chain length, from this faction's
 // own chain history — see estimateChainDuration for the method/caveats.
