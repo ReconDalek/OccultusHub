@@ -400,23 +400,33 @@ export default function StocksSubTab({ factionId }) {
             return s2 + calcFactionIncome(s.member_keeps_amount, s.tier) * payoutsPerMonth(s.payout_frequency)
           }, 0)
         }, 0)
+        // Only sums entries where it could actually be computed (live price
+        // cache fetched + a stock_cost on record) — skipped ones don't count
+        // as $0 against those that do, and the count says how many that is.
+        const glEntries = stocks.filter(s => s.unrealized_gain_loss != null)
+        const totalGainLoss = glEntries.reduce((sum, s) => sum + s.unrealized_gain_loss, 0)
 
         return (
           <div style={{
             display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '16px',
           }}>
             {[
-              { label: 'Members', value: totalMembers, isNum: false },
-              { label: 'Total Invested', value: fmt(totalStockCost), isNum: false },
-              { label: 'Faction Profit / mo', value: fmt(totalMonthlyProfit), highlight: true },
-            ].map(({ label, value, highlight }) => (
+              { label: 'Members', value: totalMembers, color: '#f4f4f5' },
+              { label: 'Total Invested', value: fmt(totalStockCost), color: '#f4f4f5' },
+              { label: 'Faction Profit / mo', value: fmt(totalMonthlyProfit), color: '#22c55e' },
+              {
+                label: `Unrealized Gain/Loss${glEntries.length < stocks.length ? ` (${glEntries.length}/${stocks.length})` : ''}`,
+                value: glEntries.length ? fmtSigned(totalGainLoss) : '—',
+                color: totalGainLoss >= 0 ? '#22c55e' : '#f87171',
+              },
+            ].map(({ label, value, color }) => (
               <div key={label} style={{
                 flex: '1 1 140px',
                 background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)',
                 borderRadius: '8px', padding: '10px 14px',
               }}>
                 <div style={{ color: "var(--text-muted)", fontSize: '11px', marginBottom: '4px' }}>{label}</div>
-                <div style={{ color: highlight ? '#22c55e' : '#f4f4f5', fontSize: '16px', fontWeight: '700' }}>{value}</div>
+                <div style={{ color, fontSize: '16px', fontWeight: '700' }}>{value}</div>
               </div>
             ))}
           </div>
