@@ -4,6 +4,7 @@ import { getFactionArmoryExpense } from './armoryController.js';
 import { getFactionOCProfit } from './ocController.js';
 import { computeWarEconomics } from './warController.js';
 import { getFactionBountyExpense } from './bountyController.js';
+import { getStockListFromCache } from '../services/stocksService.js';
 
 const FACTION_IDS = [33097, 9728, 9171];
 
@@ -237,10 +238,37 @@ export async function getStocks(request, env) {
 
     const { results } = await env.DB.prepare(query).bind(...params).all();
 
-    const parsed = results.map(r => ({
-      ...r,
-      collections: r.collections ? JSON.parse(r.collections) : [],
-    }));
+    // Current cost to hold the benefit at this tier, and the unrealized
+    // gain/loss against what was actually paid for it (stock_cost) — tier N
+    // needs N × the stock's own single-benefit share requirement, valued at
+    // today's price. Both come from the live stock cache (refreshed every 5
+    // minutes), not anything we store ourselves, so this is only as fresh as
+    // that cache and silently comes back null if it hasn't been fetched yet.
+    const stockCache = await getStockListFromCache(env).catch(() => null);
+    const liveByAcronym = {};
+    if (stockCache?.stocks) {
+      for (const s of stockCache.stocks) {
+        liveByAcronym[s.acronym] = { price: s.market?.price ?? null, requirement: s.bonus?.requirement ?? null };
+      }
+    }
+
+    const parsed = results.map(r => {
+      const live = liveByAcronym[r.stock_acronym];
+      const sharesRequired = live?.requirement != null ? live.requirement * (r.tier || 1) : null;
+      const currentCost = sharesRequired != null && live?.price != null ? sharesRequired * live.price : null;
+      const unrealizedGainLoss = currentCost != null && r.stock_cost ? currentCost - r.stock_cost : null;
+      const unrealizedGainLossPct = unrealizedGainLoss != null && r.stock_cost ? (unrealizedGainLoss / r.stock_cost) * 100 : null;
+
+      return {
+        ...r,
+        collections: r.collections ? JSON.parse(r.collections) : [],
+        price_per_share: live?.price ?? null,
+        shares_required: sharesRequired,
+        current_cost: currentCost,
+        unrealized_gain_loss: unrealizedGainLoss,
+        unrealized_gain_loss_pct: unrealizedGainLossPct,
+      };
+    });
 
     return jsonResponse({ stocks: parsed });
   } catch (e) {

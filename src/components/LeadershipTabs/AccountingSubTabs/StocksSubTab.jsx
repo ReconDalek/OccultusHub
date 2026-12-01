@@ -99,6 +99,11 @@ function fmt(n) {
   return '$' + Math.round(n).toLocaleString()
 }
 
+function fmtSigned(n) {
+  const sign = n > 0 ? '+' : n < 0 ? '−' : ''
+  return sign + fmt(Math.abs(n))
+}
+
 export default function StocksSubTab({ factionId }) {
   const [stocks, setStocks] = useState([])
   const [memberNames, setMemberNames] = useState({}) // torn_user_id → username
@@ -577,6 +582,15 @@ export default function StocksSubTab({ factionId }) {
                                   <span style={{ color: "var(--text-faint)" }}>Cost: </span>
                                   <span style={{ color: "var(--text-muted)" }}>{s.stock_cost ? fmt(s.stock_cost) : '—'}</span>
                                 </span>
+                                {s.unrealized_gain_loss != null && (
+                                  <span
+                                    style={{ color: s.unrealized_gain_loss >= 0 ? '#22c55e' : '#f87171' }}
+                                    title={`Now worth ${fmt(s.current_cost)} (${s.shares_required.toLocaleString()} shares @ $${s.price_per_share.toFixed(2)}) vs. ${fmt(s.stock_cost)} paid`}
+                                  >
+                                    <span style={{ color: "var(--text-faint)" }}>Gain/loss: </span>
+                                    {fmtSigned(s.unrealized_gain_loss)} ({s.unrealized_gain_loss_pct >= 0 ? '+' : ''}{s.unrealized_gain_loss_pct.toFixed(1)}%)
+                                  </span>
+                                )}
                                 <span>
                                   <span style={{ color: "var(--text-faint)" }}>Pay/payout: </span>
                                   {hasPayment
@@ -671,6 +685,14 @@ export default function StocksSubTab({ factionId }) {
                                 ) : (
                                   <div style={{ color: "var(--text-muted)", fontSize: '12px' }}>
                                     {s.stock_cost ? fmt(s.stock_cost) : <span style={{ color: "var(--text-ghost)" }}>—</span>}
+                                    {s.unrealized_gain_loss != null && (
+                                      <div
+                                        style={{ color: s.unrealized_gain_loss >= 0 ? '#22c55e' : '#f87171', fontSize: '11px', marginTop: '2px' }}
+                                        title={`Now worth ${fmt(s.current_cost)} (${s.shares_required.toLocaleString()} shares @ $${s.price_per_share.toFixed(2)}) vs. ${fmt(s.stock_cost)} paid`}
+                                      >
+                                        {fmtSigned(s.unrealized_gain_loss)} ({s.unrealized_gain_loss_pct >= 0 ? '+' : ''}{s.unrealized_gain_loss_pct.toFixed(1)}%)
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
