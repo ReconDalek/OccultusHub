@@ -89,6 +89,8 @@ export default function StocksSubTab({ factionId }) {
   const [expandedIds, setExpandedIds] = useState(new Set())
   const [collectingId, setCollectingId] = useState(null)
   const [collectForm, setCollectForm] = useState({ period_label: '', amount_paid: '', notes: '' })
+  const [editingCollId, setEditingCollId] = useState(null)
+  const [editCollForm, setEditCollForm] = useState({ period_label: '', amount_paid: '', notes: '' })
   const [isMobile, setIsMobile] = useState(window.innerWidth < 640)
 
   useEffect(() => {
@@ -199,11 +201,26 @@ export default function StocksSubTab({ factionId }) {
   }
 
   async function handleDeleteCollection(collId) {
-    if (!confirm('Delete this collection record?')) return
+    if (!confirm('Delete this collection record? This cannot be undone — there is no way to get it back once deleted.')) return
     await fetch(`${API_BASE_URL}/api/leadership/accounting/collections/${collId}`, {
       method: 'DELETE',
       headers: { Authorization: token },
     })
+    fetchStocks()
+  }
+
+  function startEditCollection(c) {
+    setEditingCollId(c.id)
+    setEditCollForm({ period_label: c.period_label, amount_paid: c.amount_paid ?? 0, notes: c.notes ?? '' })
+  }
+
+  async function handleSaveCollectionEdit(collId) {
+    await fetch(`${API_BASE_URL}/api/leadership/accounting/collections/${collId}`, {
+      method: 'PUT',
+      headers: { Authorization: token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(editCollForm),
+    })
+    setEditingCollId(null)
     fetchStocks()
   }
 
@@ -744,18 +761,45 @@ export default function StocksSubTab({ factionId }) {
                               <p style={{ color: "var(--text-ghost)", fontSize: '12px' }}>No collections logged.</p>
                             ) : (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                {s.collections.map(c => (
-                                  <div key={c.id} style={{
-                                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                                    padding: '5px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: '5px',
-                                    fontSize: '12px',
-                                  }}>
-                                    <span style={{ color: "var(--text-secondary)" }}>{c.period_label}</span>
-                                    <span style={{ color: '#22c55e' }}>{fmt(c.amount_paid)}</span>
-                                    {c.notes && <span style={{ color: "var(--text-faint)" }}>{c.notes}</span>}
-                                    <ActionBtn onClick={() => handleDeleteCollection(c.id)} color="#b3123f">✕</ActionBtn>
-                                  </div>
-                                ))}
+                                {s.collections.map(c => {
+                                  const isEditingColl = editingCollId === c.id
+                                  return (
+                                    <div key={c.id} style={{
+                                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                      padding: '5px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: '5px',
+                                      fontSize: '12px', gap: '6px', flexWrap: 'wrap',
+                                    }}>
+                                      {isEditingColl ? (
+                                        <>
+                                          <input style={{ ...inputStyle, padding: '3px 6px', width: '110px' }}
+                                            value={editCollForm.period_label}
+                                            onChange={e => setEditCollForm(f => ({ ...f, period_label: e.target.value }))} />
+                                          <input style={{ ...inputStyle, padding: '3px 6px', width: '100px' }}
+                                            type="number" step="0.01" min="0"
+                                            value={editCollForm.amount_paid}
+                                            onChange={e => setEditCollForm(f => ({ ...f, amount_paid: e.target.value }))} />
+                                          <input style={{ ...inputStyle, padding: '3px 6px', flex: '1 1 100px' }}
+                                            placeholder="Notes" value={editCollForm.notes}
+                                            onChange={e => setEditCollForm(f => ({ ...f, notes: e.target.value }))} />
+                                          <div style={{ display: 'flex', gap: '4px' }}>
+                                            <ActionBtn onClick={() => handleSaveCollectionEdit(c.id)} color="#22c55e">✓</ActionBtn>
+                                            <ActionBtn onClick={() => setEditingCollId(null)} color="#a1a1aa">✕</ActionBtn>
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span style={{ color: "var(--text-secondary)" }}>{c.period_label}</span>
+                                          <span style={{ color: '#22c55e' }}>{fmt(c.amount_paid)}</span>
+                                          {c.notes && <span style={{ color: "var(--text-faint)" }}>{c.notes}</span>}
+                                          <div style={{ display: 'flex', gap: '4px', marginLeft: 'auto' }}>
+                                            <ActionBtn onClick={() => startEditCollection(c)} color="#6d28d9">✎</ActionBtn>
+                                            <ActionBtn onClick={() => handleDeleteCollection(c.id)} color="#b3123f">✕</ActionBtn>
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+                                  )
+                                })}
                               </div>
                             )}
                           </div>

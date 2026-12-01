@@ -1046,6 +1046,9 @@ export async function handleRequest(request, env, ctx) {
     if (pathname.match(/^\/api\/leadership\/accounting\/stocks\/\d+\/collect$/) && method === 'POST') {
       return accountingController.logCollection(request, env, user);
     }
+    if (pathname.match(/^\/api\/leadership\/accounting\/collections\/\d+$/) && method === 'PUT') {
+      return accountingController.updateCollection(request, env);
+    }
     if (pathname.match(/^\/api\/leadership\/accounting\/collections\/\d+$/) && method === 'DELETE') {
       return accountingController.deleteCollection(request, env);
     }

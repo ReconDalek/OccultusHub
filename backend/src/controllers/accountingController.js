@@ -335,6 +335,42 @@ export async function logCollection(request, env, user) {
   }
 }
 
+// Corrects a past month's logged collection in place — for a figure that was
+// mistyped when it was entered, not a way to move a payment to a different
+// stock entry or member (stock_entry_id/torn_user_id aren't editable here).
+export async function updateCollection(request, env) {
+  try {
+    const url = new URL(request.url);
+    const id = parseInt(url.pathname.split('/').pop());
+    const body = await request.json();
+
+    const allowed = ['period_label', 'amount_paid', 'notes'];
+    const sets = [];
+    const params = [];
+
+    for (const key of allowed) {
+      if (key in body) {
+        let val = body[key];
+        if (key === 'amount_paid') val = parseFloat(val) || 0;
+        sets.push(`${key} = ?`);
+        params.push(val);
+      }
+    }
+
+    if (sets.length === 0) return errorResponse('No fields to update', 400);
+    params.push(id);
+
+    const result = await env.DB.prepare(
+      `UPDATE accounting_stock_collections SET ${sets.join(', ')} WHERE id = ?`
+    ).bind(...params).run();
+    if (!result.meta.changes) return errorResponse('Collection not found', 404);
+
+    return jsonResponse({ success: true });
+  } catch (e) {
+    return errorResponse('Failed to update collection: ' + e.message, 500);
+  }
+}
+
 export async function deleteCollection(request, env) {
   try {
     const url = new URL(request.url);
