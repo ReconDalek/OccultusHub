@@ -208,14 +208,25 @@ export async function getStocks(request, env) {
     const url = new URL(request.url);
     const factionId = url.searchParams.get('faction_id');
 
+    // The inner (SELECT ... ORDER BY ... LIMIT) must stay a real nested
+    // subquery — collapsing it onto the same SELECT as json_group_array (no
+    // GROUP BY) let SQLite silently ignore the ORDER BY/LIMIT and feed the
+    // aggregate rows in plain insertion order instead, so the oldest-ever-
+    // logged collection always won "last collection" regardless of what was
+    // actually most recent. Ordered by the period itself (year/month), not
+    // collected_at, since backfilling several months at once means collected_at
+    // reflects data-entry order, not which period is actually most recent.
     let query = `SELECT s.*, (
       SELECT json_group_array(json_object(
-        'id', c.id,
-        'period_label', c.period_label,
-        'amount_paid', c.amount_paid,
-        'collected_at', c.collected_at,
-        'notes', c.notes
-      )) FROM accounting_stock_collections c WHERE c.stock_entry_id = s.id ORDER BY c.collected_at DESC LIMIT 12
+        'id', id, 'period_label', period_label, 'amount_paid', amount_paid,
+        'collected_at', collected_at, 'notes', notes
+      )) FROM (
+        SELECT id, period_label, amount_paid, collected_at, notes
+        FROM accounting_stock_collections
+        WHERE stock_entry_id = s.id
+        ORDER BY period_year DESC, period_month DESC, collected_at DESC
+        LIMIT 12
+      )
     ) as collections FROM accounting_stocks s WHERE s.is_active = 1`;
     const params = [];
     if (factionId) {
@@ -317,7 +328,7 @@ export async function logCollection(request, env, user) {
     const stockEntryId = parseInt(parts[parts.length - 2]);
 
     const body = await request.json();
-    const { period_label, amount_paid, notes } = body;
+    const { period_label, period_month, period_year, amount_paid, notes } = body;
 
     if (!period_label) return errorResponse('period_label required', 400);
 
@@ -325,9 +336,14 @@ export async function logCollection(request, env, user) {
     if (!entry) return errorResponse('Stock entry not found', 404);
 
     await env.DB.prepare(`
-      INSERT INTO accounting_stock_collections (stock_entry_id, torn_user_id, period_label, amount_paid, notes, collected_by)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(stockEntryId, entry.torn_user_id, period_label, parseFloat(amount_paid ?? 0), notes || null, user.userId).run();
+      INSERT INTO accounting_stock_collections (stock_entry_id, torn_user_id, period_label, period_month, period_year, amount_paid, notes, collected_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      stockEntryId, entry.torn_user_id, period_label,
+      period_month != null ? parseInt(period_month, 10) : null,
+      period_year != null ? parseInt(period_year, 10) : null,
+      parseFloat(amount_paid ?? 0), notes || null, user.userId
+    ).run();
 
     return jsonResponse({ success: true });
   } catch (e) {
@@ -344,7 +360,7 @@ export async function updateCollection(request, env) {
     const id = parseInt(url.pathname.split('/').pop());
     const body = await request.json();
 
-    const allowed = ['period_label', 'amount_paid', 'notes'];
+    const allowed = ['period_label', 'period_month', 'period_year', 'amount_paid', 'notes'];
     const sets = [];
     const params = [];
 
@@ -352,6 +368,7 @@ export async function updateCollection(request, env) {
       if (key in body) {
         let val = body[key];
         if (key === 'amount_paid') val = parseFloat(val) || 0;
+        if (key === 'period_month' || key === 'period_year') val = val != null ? parseInt(val, 10) : null;
         sets.push(`${key} = ?`);
         params.push(val);
       }

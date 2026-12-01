@@ -220,6 +220,8 @@ export default function StocksSubTab({ factionId }) {
       headers: { Authorization: token, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         period_label: periodLabelOf(collectForm.period_month, collectForm.period_year),
+        period_month: collectForm.period_month,
+        period_year: collectForm.period_year,
         amount_paid: collectForm.amount_paid,
         notes: collectForm.notes,
       }),
@@ -249,6 +251,8 @@ export default function StocksSubTab({ factionId }) {
       headers: { Authorization: token, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         period_label: periodLabelOf(editCollForm.period_month, editCollForm.period_year),
+        period_month: editCollForm.period_month,
+        period_year: editCollForm.period_year,
         amount_paid: editCollForm.amount_paid,
         notes: editCollForm.notes,
       }),
