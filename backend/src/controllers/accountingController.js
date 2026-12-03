@@ -4,6 +4,7 @@ import { getFactionArmoryExpense } from './armoryController.js';
 import { getFactionOCProfit } from './ocController.js';
 import { computeWarEconomics } from './warController.js';
 import { getFactionBountyExpense } from './bountyController.js';
+import { getStockListFromCache } from '../services/stocksService.js';
 
 const FACTION_IDS = [33097, 9728, 9171];
 
@@ -208,14 +209,25 @@ export async function getStocks(request, env) {
     const url = new URL(request.url);
     const factionId = url.searchParams.get('faction_id');
 
+    // The inner (SELECT ... ORDER BY ... LIMIT) must stay a real nested
+    // subquery — collapsing it onto the same SELECT as json_group_array (no
+    // GROUP BY) let SQLite silently ignore the ORDER BY/LIMIT and feed the
+    // aggregate rows in plain insertion order instead, so the oldest-ever-
+    // logged collection always won "last collection" regardless of what was
+    // actually most recent. Ordered by the period itself (year/month), not
+    // collected_at, since backfilling several months at once means collected_at
+    // reflects data-entry order, not which period is actually most recent.
     let query = `SELECT s.*, (
       SELECT json_group_array(json_object(
-        'id', c.id,
-        'period_label', c.period_label,
-        'amount_paid', c.amount_paid,
-        'collected_at', c.collected_at,
-        'notes', c.notes
-      )) FROM accounting_stock_collections c WHERE c.stock_entry_id = s.id ORDER BY c.collected_at DESC LIMIT 12
+        'id', id, 'period_label', period_label, 'amount_paid', amount_paid,
+        'collected_at', collected_at, 'notes', notes
+      )) FROM (
+        SELECT id, period_label, amount_paid, collected_at, notes
+        FROM accounting_stock_collections
+        WHERE stock_entry_id = s.id
+        ORDER BY period_year DESC, period_month DESC, collected_at DESC
+        LIMIT 12
+      )
     ) as collections FROM accounting_stocks s WHERE s.is_active = 1`;
     const params = [];
     if (factionId) {
@@ -226,10 +238,37 @@ export async function getStocks(request, env) {
 
     const { results } = await env.DB.prepare(query).bind(...params).all();
 
-    const parsed = results.map(r => ({
-      ...r,
-      collections: r.collections ? JSON.parse(r.collections) : [],
-    }));
+    // Current cost to hold the benefit at this tier, and the unrealized
+    // gain/loss against what was actually paid for it (stock_cost) — tier N
+    // needs N × the stock's own single-benefit share requirement, valued at
+    // today's price. Both come from the live stock cache (refreshed every 5
+    // minutes), not anything we store ourselves, so this is only as fresh as
+    // that cache and silently comes back null if it hasn't been fetched yet.
+    const stockCache = await getStockListFromCache(env).catch(() => null);
+    const liveByAcronym = {};
+    if (stockCache?.stocks) {
+      for (const s of stockCache.stocks) {
+        liveByAcronym[s.acronym] = { price: s.market?.price ?? null, requirement: s.bonus?.requirement ?? null };
+      }
+    }
+
+    const parsed = results.map(r => {
+      const live = liveByAcronym[r.stock_acronym];
+      const sharesRequired = live?.requirement != null ? live.requirement * (r.tier || 1) : null;
+      const currentCost = sharesRequired != null && live?.price != null ? sharesRequired * live.price : null;
+      const unrealizedGainLoss = currentCost != null && r.stock_cost ? currentCost - r.stock_cost : null;
+      const unrealizedGainLossPct = unrealizedGainLoss != null && r.stock_cost ? (unrealizedGainLoss / r.stock_cost) * 100 : null;
+
+      return {
+        ...r,
+        collections: r.collections ? JSON.parse(r.collections) : [],
+        price_per_share: live?.price ?? null,
+        shares_required: sharesRequired,
+        current_cost: currentCost,
+        unrealized_gain_loss: unrealizedGainLoss,
+        unrealized_gain_loss_pct: unrealizedGainLossPct,
+      };
+    });
 
     return jsonResponse({ stocks: parsed });
   } catch (e) {
@@ -317,7 +356,7 @@ export async function logCollection(request, env, user) {
     const stockEntryId = parseInt(parts[parts.length - 2]);
 
     const body = await request.json();
-    const { period_label, amount_paid, notes } = body;
+    const { period_label, period_month, period_year, amount_paid, notes } = body;
 
     if (!period_label) return errorResponse('period_label required', 400);
 
@@ -325,13 +364,55 @@ export async function logCollection(request, env, user) {
     if (!entry) return errorResponse('Stock entry not found', 404);
 
     await env.DB.prepare(`
-      INSERT INTO accounting_stock_collections (stock_entry_id, torn_user_id, period_label, amount_paid, notes, collected_by)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(stockEntryId, entry.torn_user_id, period_label, parseFloat(amount_paid ?? 0), notes || null, user.userId).run();
+      INSERT INTO accounting_stock_collections (stock_entry_id, torn_user_id, period_label, period_month, period_year, amount_paid, notes, collected_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      stockEntryId, entry.torn_user_id, period_label,
+      period_month != null ? parseInt(period_month, 10) : null,
+      period_year != null ? parseInt(period_year, 10) : null,
+      parseFloat(amount_paid ?? 0), notes || null, user.userId
+    ).run();
 
     return jsonResponse({ success: true });
   } catch (e) {
     return errorResponse('Failed to log collection: ' + e.message, 500);
+  }
+}
+
+// Corrects a past month's logged collection in place — for a figure that was
+// mistyped when it was entered, not a way to move a payment to a different
+// stock entry or member (stock_entry_id/torn_user_id aren't editable here).
+export async function updateCollection(request, env) {
+  try {
+    const url = new URL(request.url);
+    const id = parseInt(url.pathname.split('/').pop());
+    const body = await request.json();
+
+    const allowed = ['period_label', 'period_month', 'period_year', 'amount_paid', 'notes'];
+    const sets = [];
+    const params = [];
+
+    for (const key of allowed) {
+      if (key in body) {
+        let val = body[key];
+        if (key === 'amount_paid') val = parseFloat(val) || 0;
+        if (key === 'period_month' || key === 'period_year') val = val != null ? parseInt(val, 10) : null;
+        sets.push(`${key} = ?`);
+        params.push(val);
+      }
+    }
+
+    if (sets.length === 0) return errorResponse('No fields to update', 400);
+    params.push(id);
+
+    const result = await env.DB.prepare(
+      `UPDATE accounting_stock_collections SET ${sets.join(', ')} WHERE id = ?`
+    ).bind(...params).run();
+    if (!result.meta.changes) return errorResponse('Collection not found', 404);
+
+    return jsonResponse({ success: true });
+  } catch (e) {
+    return errorResponse('Failed to update collection: ' + e.message, 500);
   }
 }
 

@@ -463,6 +463,11 @@ export async function handleRequest(request, env, ctx) {
     if (!(await requireLeadership(user, env))) return errorResponse('Leadership access required', 403);
     return chainWatcherController.endSession(request, env, user);
   }
+  if (pathname.match(/^\/api\/chain-watcher\/session\/\d+$/) && method === 'PUT') {
+    if (!user) return errorResponse('Authentication required', 401);
+    if (!(await requireLeadership(user, env))) return errorResponse('Leadership access required', 403);
+    return chainWatcherController.rescheduleSession(request, env, user);
+  }
   if (pathname === '/api/chain-watcher/target-estimate' && method === 'GET') {
     if (!user) return errorResponse('Authentication required', 401);
     if (!(await requireLeadership(user, env))) return errorResponse('Leadership access required', 403);
@@ -1040,6 +1045,9 @@ export async function handleRequest(request, env, ctx) {
     }
     if (pathname.match(/^\/api\/leadership\/accounting\/stocks\/\d+\/collect$/) && method === 'POST') {
       return accountingController.logCollection(request, env, user);
+    }
+    if (pathname.match(/^\/api\/leadership\/accounting\/collections\/\d+$/) && method === 'PUT') {
+      return accountingController.updateCollection(request, env);
     }
     if (pathname.match(/^\/api\/leadership\/accounting\/collections\/\d+$/) && method === 'DELETE') {
       return accountingController.deleteCollection(request, env);

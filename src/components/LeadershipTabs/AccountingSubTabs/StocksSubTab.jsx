@@ -52,6 +52,33 @@ const FREQ_OPTIONS = [
   { value: '31-day', label: '31 days' },
 ]
 
+// Same month/year period picker as the Warnings tab, so a collection's period
+// always reads the same way instead of whatever shorthand got typed in —
+// that's what let "Sep 2026" and "September 2026" end up as two different
+// strings for the same month.
+const MONTHS_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December']
+
+function currentMonthYear() {
+  const now = new Date()
+  return { month: now.getMonth() + 1, year: now.getFullYear() }
+}
+
+function periodLabelOf(month, year) {
+  return `${MONTHS_FULL[month - 1]} ${year}`
+}
+
+// Recovers {month, year} from whatever's already stored, including the
+// shorthand forms the free-text field used to allow, so editing an old
+// collection preselects the right period instead of defaulting to today.
+function parsePeriodLabel(label) {
+  const m = String(label || '').trim().match(/^([A-Za-z]+)\s+(\d{4})$/)
+  if (!m) return currentMonthYear()
+  const word = m[1].toLowerCase()
+  const year = parseInt(m[2], 10)
+  const idx = MONTHS_FULL.findIndex(full => full.toLowerCase().startsWith(word))
+  return idx === -1 ? currentMonthYear() : { month: idx + 1, year }
+}
+
 const EMPTY_FORM = {
   torn_user_id: '', discord_id: '', faction_id: 33097,
   stock_acronym: 'TSB', tier: 1, payout_frequency: '7-day',
@@ -67,14 +94,14 @@ function payoutsPerMonth(freq) {
   return freq === '7-day' ? 4 : 1
 }
 
-function currentPeriodLabel() {
-  const now = new Date()
-  return now.toLocaleString('en-GB', { month: 'long', year: 'numeric' })
-}
-
 function fmt(n) {
   if (!n) return '$0'
   return '$' + Math.round(n).toLocaleString()
+}
+
+function fmtSigned(n) {
+  const sign = n > 0 ? '+' : n < 0 ? '−' : ''
+  return sign + fmt(Math.abs(n))
 }
 
 export default function StocksSubTab({ factionId }) {
@@ -88,8 +115,12 @@ export default function StocksSubTab({ factionId }) {
   const [editForm, setEditForm] = useState({})
   const [expandedIds, setExpandedIds] = useState(new Set())
   const [collectingId, setCollectingId] = useState(null)
-  const [collectForm, setCollectForm] = useState({ period_label: '', amount_paid: '', notes: '' })
+  const [collectForm, setCollectForm] = useState({ period_month: 1, period_year: 2026, amount_paid: '', notes: '' })
+  const [editingCollId, setEditingCollId] = useState(null)
+  const [editCollForm, setEditCollForm] = useState({ period_month: 1, period_year: 2026, amount_paid: '', notes: '' })
   const [isMobile, setIsMobile] = useState(window.innerWidth < 640)
+  const currentYear = new Date().getFullYear()
+  const periodYearOptions = [currentYear - 1, currentYear, currentYear + 1]
 
   useEffect(() => {
     const handler = () => setIsMobile(window.innerWidth < 640)
@@ -192,18 +223,46 @@ export default function StocksSubTab({ factionId }) {
     await fetch(`${API_BASE_URL}/api/leadership/accounting/stocks/${stockId}/collect`, {
       method: 'POST',
       headers: { Authorization: token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(collectForm),
+      body: JSON.stringify({
+        period_label: periodLabelOf(collectForm.period_month, collectForm.period_year),
+        period_month: collectForm.period_month,
+        period_year: collectForm.period_year,
+        amount_paid: collectForm.amount_paid,
+        notes: collectForm.notes,
+      }),
     })
     setCollectingId(null)
     fetchStocks()
   }
 
   async function handleDeleteCollection(collId) {
-    if (!confirm('Delete this collection record?')) return
+    if (!confirm('Delete this collection record? This cannot be undone — there is no way to get it back once deleted.')) return
     await fetch(`${API_BASE_URL}/api/leadership/accounting/collections/${collId}`, {
       method: 'DELETE',
       headers: { Authorization: token },
     })
+    fetchStocks()
+  }
+
+  function startEditCollection(c) {
+    setEditingCollId(c.id)
+    const { month, year } = parsePeriodLabel(c.period_label)
+    setEditCollForm({ period_month: month, period_year: year, amount_paid: c.amount_paid ?? 0, notes: c.notes ?? '' })
+  }
+
+  async function handleSaveCollectionEdit(collId) {
+    await fetch(`${API_BASE_URL}/api/leadership/accounting/collections/${collId}`, {
+      method: 'PUT',
+      headers: { Authorization: token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        period_label: periodLabelOf(editCollForm.period_month, editCollForm.period_year),
+        period_month: editCollForm.period_month,
+        period_year: editCollForm.period_year,
+        amount_paid: editCollForm.amount_paid,
+        notes: editCollForm.notes,
+      }),
+    })
+    setEditingCollId(null)
     fetchStocks()
   }
 
@@ -341,23 +400,33 @@ export default function StocksSubTab({ factionId }) {
             return s2 + calcFactionIncome(s.member_keeps_amount, s.tier) * payoutsPerMonth(s.payout_frequency)
           }, 0)
         }, 0)
+        // Only sums entries where it could actually be computed (live price
+        // cache fetched + a stock_cost on record) — skipped ones don't count
+        // as $0 against those that do, and the count says how many that is.
+        const glEntries = stocks.filter(s => s.unrealized_gain_loss != null)
+        const totalGainLoss = glEntries.reduce((sum, s) => sum + s.unrealized_gain_loss, 0)
 
         return (
           <div style={{
             display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '16px',
           }}>
             {[
-              { label: 'Members', value: totalMembers, isNum: false },
-              { label: 'Total Invested', value: fmt(totalStockCost), isNum: false },
-              { label: 'Faction Profit / mo', value: fmt(totalMonthlyProfit), highlight: true },
-            ].map(({ label, value, highlight }) => (
+              { label: 'Members', value: totalMembers, color: '#f4f4f5' },
+              { label: 'Total Invested', value: fmt(totalStockCost), color: '#f4f4f5' },
+              { label: 'Faction Profit / mo', value: fmt(totalMonthlyProfit), color: '#22c55e' },
+              {
+                label: `Unrealized Gain/Loss${glEntries.length < stocks.length ? ` (${glEntries.length}/${stocks.length})` : ''}`,
+                value: glEntries.length ? fmtSigned(totalGainLoss) : '—',
+                color: totalGainLoss >= 0 ? '#22c55e' : '#f87171',
+              },
+            ].map(({ label, value, color }) => (
               <div key={label} style={{
                 flex: '1 1 140px',
                 background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)',
                 borderRadius: '8px', padding: '10px 14px',
               }}>
                 <div style={{ color: "var(--text-muted)", fontSize: '11px', marginBottom: '4px' }}>{label}</div>
-                <div style={{ color: highlight ? '#22c55e' : '#f4f4f5', fontSize: '16px', fontWeight: '700' }}>{value}</div>
+                <div style={{ color, fontSize: '16px', fontWeight: '700' }}>{value}</div>
               </div>
             ))}
           </div>
@@ -483,7 +552,7 @@ export default function StocksSubTab({ factionId }) {
                                   <>
                                     <ActionBtn onClick={() => {
                                       setCollectingId(isCollecting ? null : s.id)
-                                      setCollectForm({ period_label: currentPeriodLabel(), amount_paid: '', notes: '' })
+                                      setCollectForm({ ...currentMonthYear(), amount_paid: '', notes: '' })
                                     }} color="#22c55e">$</ActionBtn>
                                     <ActionBtn onClick={() => startEdit(s)} color="#6d28d9">✎</ActionBtn>
                                     <ActionBtn onClick={() => toggleExpand(`coll-${s.id}`)} color="#a1a1aa">
@@ -523,6 +592,15 @@ export default function StocksSubTab({ factionId }) {
                                   <span style={{ color: "var(--text-faint)" }}>Cost: </span>
                                   <span style={{ color: "var(--text-muted)" }}>{s.stock_cost ? fmt(s.stock_cost) : '—'}</span>
                                 </span>
+                                {s.unrealized_gain_loss != null && (
+                                  <span
+                                    style={{ color: s.unrealized_gain_loss >= 0 ? '#22c55e' : '#f87171' }}
+                                    title={`Now worth ${fmt(s.current_cost)} (${s.shares_required.toLocaleString()} shares @ $${s.price_per_share.toFixed(2)}) vs. ${fmt(s.stock_cost)} paid`}
+                                  >
+                                    <span style={{ color: "var(--text-faint)" }}>Gain/loss: </span>
+                                    {fmtSigned(s.unrealized_gain_loss)} ({s.unrealized_gain_loss_pct >= 0 ? '+' : ''}{s.unrealized_gain_loss_pct.toFixed(1)}%)
+                                  </span>
+                                )}
                                 <span>
                                   <span style={{ color: "var(--text-faint)" }}>Pay/payout: </span>
                                   {hasPayment
@@ -617,6 +695,14 @@ export default function StocksSubTab({ factionId }) {
                                 ) : (
                                   <div style={{ color: "var(--text-muted)", fontSize: '12px' }}>
                                     {s.stock_cost ? fmt(s.stock_cost) : <span style={{ color: "var(--text-ghost)" }}>—</span>}
+                                    {s.unrealized_gain_loss != null && (
+                                      <div
+                                        style={{ color: s.unrealized_gain_loss >= 0 ? '#22c55e' : '#f87171', fontSize: '11px', marginTop: '2px' }}
+                                        title={`Now worth ${fmt(s.current_cost)} (${s.shares_required.toLocaleString()} shares @ $${s.price_per_share.toFixed(2)}) vs. ${fmt(s.stock_cost)} paid`}
+                                      >
+                                        {fmtSigned(s.unrealized_gain_loss)} ({s.unrealized_gain_loss_pct >= 0 ? '+' : ''}{s.unrealized_gain_loss_pct.toFixed(1)}%)
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -677,7 +763,7 @@ export default function StocksSubTab({ factionId }) {
                                   <>
                                     <ActionBtn onClick={() => {
                                       setCollectingId(isCollecting ? null : s.id)
-                                      setCollectForm({ period_label: currentPeriodLabel(), amount_paid: '', notes: '' })
+                                      setCollectForm({ ...currentMonthYear(), amount_paid: '', notes: '' })
                                     }} color="#22c55e">$</ActionBtn>
                                     <ActionBtn onClick={() => startEdit(s)} color="#6d28d9">✎</ActionBtn>
                                     <ActionBtn onClick={() => toggleExpand(`coll-${s.id}`)} color="#a1a1aa">
@@ -709,8 +795,16 @@ export default function StocksSubTab({ factionId }) {
                           }}>
                             <div>
                               <label style={labelStyle}>Period</label>
-                              <input style={{ ...inputStyle, width: '130px' }} value={collectForm.period_label}
-                                onChange={e => setCollectForm(f => ({ ...f, period_label: e.target.value }))} />
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                <select style={{ ...inputStyle, width: '110px' }} value={collectForm.period_month}
+                                  onChange={e => setCollectForm(f => ({ ...f, period_month: parseInt(e.target.value, 10) }))}>
+                                  {MONTHS_FULL.map((m, i) => <option key={m} value={i + 1} style={{ background: '#1a1a2e' }}>{m}</option>)}
+                                </select>
+                                <select style={{ ...inputStyle, width: '75px' }} value={collectForm.period_year}
+                                  onChange={e => setCollectForm(f => ({ ...f, period_year: parseInt(e.target.value, 10) }))}>
+                                  {periodYearOptions.map(y => <option key={y} value={y} style={{ background: '#1a1a2e' }}>{y}</option>)}
+                                </select>
+                              </div>
                             </div>
                             <div>
                               <label style={labelStyle}>Amount Paid to Faction ($)</label>
@@ -744,18 +838,52 @@ export default function StocksSubTab({ factionId }) {
                               <p style={{ color: "var(--text-ghost)", fontSize: '12px' }}>No collections logged.</p>
                             ) : (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                {s.collections.map(c => (
-                                  <div key={c.id} style={{
-                                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                                    padding: '5px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: '5px',
-                                    fontSize: '12px',
-                                  }}>
-                                    <span style={{ color: "var(--text-secondary)" }}>{c.period_label}</span>
-                                    <span style={{ color: '#22c55e' }}>{fmt(c.amount_paid)}</span>
-                                    {c.notes && <span style={{ color: "var(--text-faint)" }}>{c.notes}</span>}
-                                    <ActionBtn onClick={() => handleDeleteCollection(c.id)} color="#b3123f">✕</ActionBtn>
-                                  </div>
-                                ))}
+                                {s.collections.map(c => {
+                                  const isEditingColl = editingCollId === c.id
+                                  return (
+                                    <div key={c.id} style={{
+                                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                      padding: '5px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: '5px',
+                                      fontSize: '12px', gap: '6px', flexWrap: 'wrap',
+                                    }}>
+                                      {isEditingColl ? (
+                                        <>
+                                          <select style={{ ...inputStyle, padding: '3px 6px', width: '100px' }}
+                                            value={editCollForm.period_month}
+                                            onChange={e => setEditCollForm(f => ({ ...f, period_month: parseInt(e.target.value, 10) }))}>
+                                            {MONTHS_FULL.map((m, i) => <option key={m} value={i + 1} style={{ background: '#1a1a2e' }}>{m}</option>)}
+                                          </select>
+                                          <select style={{ ...inputStyle, padding: '3px 6px', width: '70px' }}
+                                            value={editCollForm.period_year}
+                                            onChange={e => setEditCollForm(f => ({ ...f, period_year: parseInt(e.target.value, 10) }))}>
+                                            {periodYearOptions.map(y => <option key={y} value={y} style={{ background: '#1a1a2e' }}>{y}</option>)}
+                                          </select>
+                                          <input style={{ ...inputStyle, padding: '3px 6px', width: '100px' }}
+                                            type="number" step="0.01" min="0"
+                                            value={editCollForm.amount_paid}
+                                            onChange={e => setEditCollForm(f => ({ ...f, amount_paid: e.target.value }))} />
+                                          <input style={{ ...inputStyle, padding: '3px 6px', flex: '1 1 100px' }}
+                                            placeholder="Notes" value={editCollForm.notes}
+                                            onChange={e => setEditCollForm(f => ({ ...f, notes: e.target.value }))} />
+                                          <div style={{ display: 'flex', gap: '4px' }}>
+                                            <ActionBtn onClick={() => handleSaveCollectionEdit(c.id)} color="#22c55e">✓</ActionBtn>
+                                            <ActionBtn onClick={() => setEditingCollId(null)} color="#a1a1aa">✕</ActionBtn>
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span style={{ color: "var(--text-secondary)" }}>{c.period_label}</span>
+                                          <span style={{ color: '#22c55e' }}>{fmt(c.amount_paid)}</span>
+                                          {c.notes && <span style={{ color: "var(--text-faint)" }}>{c.notes}</span>}
+                                          <div style={{ display: 'flex', gap: '4px', marginLeft: 'auto' }}>
+                                            <ActionBtn onClick={() => startEditCollection(c)} color="#6d28d9">✎</ActionBtn>
+                                            <ActionBtn onClick={() => handleDeleteCollection(c.id)} color="#b3123f">✕</ActionBtn>
+                                          </div>
+                                        </>
+                                      )}
+                                    </div>
+                                  )
+                                })}
                               </div>
                             )}
                           </div>
