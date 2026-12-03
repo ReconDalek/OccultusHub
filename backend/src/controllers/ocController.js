@@ -1559,28 +1559,53 @@ export async function getRotationSuggestions(request, env, user) {
       for (const row of rows) usernames[row.torn_user_id] = row.username;
     }
 
-    // Per-crime "N/total" progress badge — a slot counts as done once it's
-    // actually complete, OR (same logic as the stagger gate) it's filled and
-    // within STAGGER_REMAINING_HOURS of finishing, since that's the point at
-    // which we'd already be suggesting the next slot.
+    // Per-crime "N/total" progress badge. `progress` only means anything
+    // during Recruiting (see getMemberAvailability) — once a crime leaves
+    // Recruiting, Torn requires every slot to already be filled, so a
+    // Planning+ crime is always fully "done" regardless of its stale
+    // per-slot progress value. Using the Recruiting-only formula on a
+    // Planning crime was undercounting (e.g. showing "3/4" on a crime that
+    // was actually fully filled), which read as a stuck open slot that
+    // didn't exist.
     const crimeIds = [...new Set([...pending, ...recent].map(r => r.crime_id))];
     const progressByCrime = {};
     if (crimeIds.length) {
       const slotRows = await fetchInChunks(env, ph =>
-        `SELECT crime_id, torn_user_id, progress FROM oc_crime_slots WHERE crime_id IN (${ph})`, crimeIds
+        `SELECT s.crime_id, c.status, s.torn_user_id, s.progress FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id WHERE s.crime_id IN (${ph})`, crimeIds
       );
       const byCrime = new Map();
       for (const row of slotRows) (byCrime.get(row.crime_id) ?? byCrime.set(row.crime_id, []).get(row.crime_id)).push(row);
       for (const [crimeId, slots] of byCrime) {
         const total = slots.length;
-        const done = slots.filter(s =>
-          s.torn_user_id != null && (s.progress >= 100 || remainingHoursForProgress(s.progress) <= STAGGER_REMAINING_HOURS)
-        ).length;
+        const done = slots.filter(s => {
+          if (s.torn_user_id == null) return false;
+          if (s.status !== 'Recruiting') return true; // Planning+ requires every slot filled already
+          return s.progress >= 100 || remainingHoursForProgress(s.progress) <= STAGGER_REMAINING_HOURS;
+        }).length;
         progressByCrime[crimeId] = { done, total };
       }
     }
 
-    return jsonResponse({ pending, recent, usernames, progress: progressByCrime });
+    // Every currently-vacant slot in an enabled, Recruiting crime, in full —
+    // not just the one slot the throttled matching pass is "allowed" to
+    // suggest this cycle. This is the plain "what's actually open right
+    // now" picture leadership asked for, independent of the one-at-a-time/
+    // stagger/viability gates that govern what gets a suggestion.
+    const { results: configRows } = await env.DB.prepare(`SELECT crime_name FROM oc_rotation_config WHERE enabled = 1`).all();
+    let openSlots = [];
+    if (configRows.length) {
+      const names = configRows.map(r => r.crime_name);
+      const ph = names.map(() => '?').join(',');
+      const { results } = await env.DB.prepare(
+        `SELECT s.crime_id, c.name AS crime_name, c.difficulty, s.position, s.position_label
+         FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
+         WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL AND c.name IN (${ph})
+         ORDER BY c.id ASC, s.position_number ASC`
+      ).bind(factionId, ...names).all();
+      openSlots = results;
+    }
+
+    return jsonResponse({ pending, recent, usernames, progress: progressByCrime, open_slots: openSlots });
   } catch (e) {
     console.error('getRotationSuggestions error:', e);
     return errorResponse('Failed to fetch rotation suggestions: ' + e.message, 500);

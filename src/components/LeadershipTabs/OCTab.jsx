@@ -1314,7 +1314,17 @@ function RotationSuggestionsSection() {
   if (error) return <p style={{ color: '#f87171', fontSize: '13px' }}>Error: {error}</p>
 
   const usernames = data?.usernames || {}
-  const rows = [...(data?.pending || []), ...(data?.recent || [])]
+  const pendingRows = data?.pending || []
+  const historyRows = data?.recent || []
+  const openSlotsByCrime = (() => {
+    const byCrime = new Map()
+    for (const s of data?.open_slots || []) {
+      const entry = byCrime.get(s.crime_id) ?? { crime_id: s.crime_id, crime_name: s.crime_name, difficulty: s.difficulty, slots: [] }
+      entry.slots.push(s)
+      byCrime.set(s.crime_id, entry)
+    }
+    return [...byCrime.values()]
+  })()
 
   return (
     <div>
@@ -1436,48 +1446,96 @@ function RotationSuggestionsSection() {
         </div>
       )}
 
-      <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: '8px', overflow: 'hidden' }}>
-        {rows.map(r => {
-          const style = SUGGESTION_STATUS_STYLE[r.status] || { label: r.status, color: "var(--text-faint)" }
-          const progress = data?.progress?.[r.crime_id]
-          return (
-            <div key={r.id} style={{
-              display: 'grid', gridTemplateColumns: '1fr 1fr 110px 140px', gap: '8px', alignItems: 'center',
-              padding: '8px 12px', borderTop: '1px solid rgba(255,255,255,0.04)', fontSize: '13px',
-            }}>
-              <span style={{ color: '#d4d4d8' }}>
-                {r.crime_name} — {r.position_label || r.position}
-                <br />
-                <a
-                  href={`https://www.torn.com/factions.php?step=your#/tab=crimes&crimeId=${r.crime_id}`}
-                  target="_blank" rel="noopener noreferrer"
-                  style={{ color: "var(--text-faint)", fontSize: '11px', textDecoration: 'none' }}
-                >
-                  #{r.crime_id}
-                </a>
-                {progress ? <span style={{ color: "var(--text-faint)", fontSize: '11px' }}> · {progress.done}/{progress.total}</span> : null}
-              </span>
-              <span style={{ color: "var(--text-secondary)" }}>
-                {usernames[r.torn_user_id] || r.torn_user_id}
-                {r.is_trial_pick ? <span style={{ color: '#fbbf24', fontSize: '11px' }}> (trial)</span> : null}
-                {r.pass_rate_used != null ? <span style={{ color: "var(--text-faint)", fontSize: '11px' }}> · {r.pass_rate_used}%</span> : null}
-              </span>
-              <span style={{ color: style.color, fontSize: '12px', fontWeight: '600' }}>{style.label}</span>
-              <span style={{ color: "var(--text-faint)", fontSize: '11px' }}>
-                {r.actual_torn_user_id && r.actual_torn_user_id !== r.torn_user_id
-                  ? `actually: ${usernames[r.actual_torn_user_id] || r.actual_torn_user_id}`
-                  : ''}
-              </span>
-            </div>
-          )
-        })}
-      </div>
+      {openSlotsByCrime.length > 0 && (
+        <div style={{ marginBottom: '20px' }}>
+          <div style={{ fontSize: '12px', fontWeight: '600', color: '#d4d4d8', marginBottom: '6px' }}>
+            Open positions right now ({data.open_slots.length})
+          </div>
+          <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: '8px', overflow: 'hidden' }}>
+            {openSlotsByCrime.map(c => (
+              <div key={c.crime_id} style={{
+                display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '8px', alignItems: 'start',
+                padding: '8px 12px', borderTop: '1px solid rgba(255,255,255,0.04)', fontSize: '13px',
+              }}>
+                <span style={{ color: '#d4d4d8' }}>
+                  {c.crime_name} (lvl {c.difficulty})
+                  <br />
+                  <a
+                    href={`https://www.torn.com/factions.php?step=your#/tab=crimes&crimeId=${c.crime_id}`}
+                    target="_blank" rel="noopener noreferrer"
+                    style={{ color: "var(--text-faint)", fontSize: '11px', textDecoration: 'none' }}
+                  >
+                    #{c.crime_id}
+                  </a>
+                </span>
+                <span style={{ color: "var(--text-secondary)" }}>
+                  {c.slots.map(s => s.position_label || s.position).join(', ')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
-      {rows.length === 0 && (
-        <p style={{ color: "var(--text-faint)", fontSize: '13px', padding: '16px 0' }}>
-          No suggestions yet — enable at least one crime in the Config sub-tab and run the poll.
+      <div style={{ fontSize: '12px', fontWeight: '600', color: '#d4d4d8', marginBottom: '6px' }}>
+        Pending — actionable now ({pendingRows.length})
+      </div>
+      <SuggestionRows rows={pendingRows} usernames={usernames} progressByCrime={data?.progress} />
+      {!pendingRows.length && (
+        <p style={{ color: "var(--text-faint)", fontSize: '13px', padding: '8px 0 16px' }}>
+          Nothing pending — either every enabled crime is gated (cap/stagger/viability) or none are open.
         </p>
       )}
+
+      <div style={{ fontSize: '12px', fontWeight: '600', color: '#d4d4d8', marginTop: '20px', marginBottom: '6px' }}>
+        Recent history (last 50 resolved)
+      </div>
+      <SuggestionRows rows={historyRows} usernames={usernames} progressByCrime={data?.progress} />
+      {!historyRows.length && (
+        <p style={{ color: "var(--text-faint)", fontSize: '13px', padding: '8px 0' }}>Nothing resolved yet.</p>
+      )}
+    </div>
+  )
+}
+
+function SuggestionRows({ rows, usernames, progressByCrime }) {
+  if (!rows.length) return null
+  return (
+    <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: '8px', overflow: 'hidden' }}>
+      {rows.map(r => {
+        const style = SUGGESTION_STATUS_STYLE[r.status] || { label: r.status, color: "var(--text-faint)" }
+        const progress = progressByCrime?.[r.crime_id]
+        return (
+          <div key={r.id} style={{
+            display: 'grid', gridTemplateColumns: '1fr 1fr 110px 140px', gap: '8px', alignItems: 'center',
+            padding: '8px 12px', borderTop: '1px solid rgba(255,255,255,0.04)', fontSize: '13px',
+          }}>
+            <span style={{ color: '#d4d4d8' }}>
+              {r.crime_name} — {r.position_label || r.position}
+              <br />
+              <a
+                href={`https://www.torn.com/factions.php?step=your#/tab=crimes&crimeId=${r.crime_id}`}
+                target="_blank" rel="noopener noreferrer"
+                style={{ color: "var(--text-faint)", fontSize: '11px', textDecoration: 'none' }}
+              >
+                #{r.crime_id}
+              </a>
+              {progress ? <span style={{ color: "var(--text-faint)", fontSize: '11px' }}> · {progress.done}/{progress.total}</span> : null}
+            </span>
+            <span style={{ color: "var(--text-secondary)" }}>
+              {usernames[r.torn_user_id] || r.torn_user_id}
+              {r.is_trial_pick ? <span style={{ color: '#fbbf24', fontSize: '11px' }}> (trial)</span> : null}
+              {r.pass_rate_used != null ? <span style={{ color: "var(--text-faint)", fontSize: '11px' }}> · {r.pass_rate_used}%</span> : null}
+            </span>
+            <span style={{ color: style.color, fontSize: '12px', fontWeight: '600' }}>{style.label}</span>
+            <span style={{ color: "var(--text-faint)", fontSize: '11px' }}>
+              {r.actual_torn_user_id && r.actual_torn_user_id !== r.torn_user_id
+                ? `actually: ${usernames[r.actual_torn_user_id] || r.actual_torn_user_id}`
+                : ''}
+            </span>
+          </div>
+        )
+      })}
     </div>
   )
 }
