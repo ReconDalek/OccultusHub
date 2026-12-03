@@ -970,11 +970,17 @@ async function getMemberAvailability(env) {
   // crime itself. Using progress for Planning slots was wildly overcounting
   // "soon free" members (every stale progress=0 Planning slot looked like
   // "just started, free in 24h" when the real remaining time could be days).
+  // Scoped to OCC1's own active roster — without this, a slot filled by an
+  // Occul2us/Occul3us member (their own faction's crime, nothing to do with
+  // OCC1) leaked into these sets with no matching username, showing as a
+  // raw Torn id in the outlook instead of being excluded entirely.
   const { results: busyRows } = await env.DB.prepare(
     `SELECT s.torn_user_id, c.status, s.progress, c.ready_at
-     FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
+     FROM oc_crime_slots s
+     JOIN oc_crimes c ON c.id = s.crime_id
+     JOIN faction_members fm ON fm.torn_user_id = s.torn_user_id AND fm.faction_id = ? AND fm.is_active = 1
      WHERE c.status IN ('Recruiting','Planning') AND s.torn_user_id IS NOT NULL`
-  ).all();
+  ).bind(OCC1_FACTION_ID).all();
 
   const nowTs = Math.floor(Date.now() / 1000);
   function remainingHoursForBusyRow(row) {
