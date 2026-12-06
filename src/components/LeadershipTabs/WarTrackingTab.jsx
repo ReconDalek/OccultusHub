@@ -798,7 +798,8 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
               style={{ ...inputStyle, width: '130px' }} />
 
             {capType === 'respect' && (
-              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }} title="What each chain-milestone bonus attack (10x, 25x, 50x hits, etc.) is worth toward payout respect">
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }} title="What each chain-milestone bonus attack (10x, 25x, 50x hits, etc.) is worth toward payout respect">
+                <span style={{ fontSize: '11px', color: "var(--text-muted)", whiteSpace: 'nowrap' }}>Bonus Respect:</span>
                 {[
                   ['none',    '0'],
                   ['default', '10/attack'],
