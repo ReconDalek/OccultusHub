@@ -229,6 +229,7 @@ async function buildMemberStats(env, warId) {
        COUNT(CASE WHEN attack_type='assist'            THEN 1 END)                                                       AS assists,
        COUNT(CASE WHEN attack_type='friendly_hit'      THEN 1 END)                                                       AS friendly_hits,
        ROUND(SUM(CASE WHEN attack_type='war_attack' AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000) THEN respect_gain ELSE 0 END), 2) AS bonus_respect,
+       COUNT(CASE WHEN attack_type='war_attack' AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000) THEN 1 END)                            AS bonus_count,
        COUNT(CASE WHEN attack_type IN ('war_attack','outside_attack','assist') THEN 1 END) * 25                          AS energy_used
      FROM war_attacks WHERE ranked_war_id=? AND attacker_id>0 AND attack_type NOT IN ('war_defend','outside_defend') ${CAP_FILTER}
      GROUP BY attacker_id, attacker_name ORDER BY war_hits DESC`
@@ -395,7 +396,7 @@ async function enrichEnergyAndOD(env, warId, rows) {
       war_attacks: 0, war_hits: 0, war_losses: 0, war_interrupted: 0,
       war_respect_gained: 0, avg_fair_fight: null,
       outside_attacks: 0, outside_respect: 0, assists: 0, friendly_hits: 0,
-      bonus_respect: 0, energy_used: 0,
+      bonus_respect: 0, bonus_count: 0, energy_used: 0,
     });
     presentIds.add(id);
   }
@@ -1942,7 +1943,7 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       war_hits: 0, war_losses: 0, war_interrupted: 0,
       war_respect_gained: 0, avg_fair_fight: 0,
       outside_attacks: 0, assists: 0, friendly_hits: 0,
-      bonus_respect: 0, energy_used: 0,
+      bonus_respect: 0, bonus_count: 0, energy_used: 0,
       _ff_sum: 0, _ff_count: 0,
     };
     return aMap[id];
@@ -1966,7 +1967,7 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       if (success) m.war_hits++; else m.war_losses++;
       if (is_interrupted) m.war_interrupted++;
       m.war_respect_gained += respect_gain;
-      if (CHAIN_BONUS_COUNTS.has(chain)) m.bonus_respect += respect_gain;
+      if (CHAIN_BONUS_COUNTS.has(chain)) { m.bonus_respect += respect_gain; m.bonus_count++; }
       m._ff_sum += modifiers?.fair_fight ?? 1; m._ff_count++;
       m.energy_used += 25;
     } else if (attack_type === 'outside_attack') {

@@ -408,7 +408,7 @@ const hasWarActivity = (r) =>
 // get units=0 (listed as "No pay") instead of being dropped.
 // splitMode 'even' ignores all attack/respect parameters: every non-excluded
 // member gets exactly one share.
-function computePayouts(attackerStats, { splitMode, excluded, warPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue, includeBonusRespect }) {
+function computePayouts(attackerStats, { splitMode, excluded, warPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue, bonusRespectMode, bonusRespectValue }) {
   const even = splitMode === 'even'
   // When cap is off, always use attack-based formula regardless of capType
   const useRespect = !even && capEnabled && capType === 'respect'
@@ -422,9 +422,22 @@ function computePayouts(attackerStats, { splitMode, excluded, warPct, outsidePct
   const rankCap = (!even && capEnabled && capType === 'attacks' && capValue > 0) ? capValue : Infinity
   const excludedSet = new Set(excluded || [])
 
+  // Per-bonus-attack value used for payout, when respect cap is active.
+  // 'none' drops bonus attacks from payout respect entirely (worth 0),
+  // 'default' values every bonus attack at a flat 10 respect regardless of
+  // its actual (often much larger) reward, 'full' pays the real bonus
+  // respect amount, 'custom' lets leadership set the flat per-attack value.
+  const bonusPerAttack = bonusRespectMode === 'custom' ? (parseFloat(bonusRespectValue) || 0)
+    : bonusRespectMode === 'default' ? 10
+    : 0
+
   return attackerStats.map(r => {
     const isExcluded = even && excludedSet.has(r.attacker_id)
-    const respectForPayout = (parseFloat(r.war_respect_gained) || 0) - (includeBonusRespect ? 0 : (parseFloat(r.bonus_respect) || 0))
+    const nonBonusRespect = (parseFloat(r.war_respect_gained) || 0) - (parseFloat(r.bonus_respect) || 0)
+    const bonusForPayout = bonusRespectMode === 'full'
+      ? (parseFloat(r.bonus_respect) || 0)
+      : (r.bonus_count || 0) * bonusPerAttack
+    const respectForPayout = nonBonusRespect + bonusForPayout
     const rawUnits = even
       ? 1
       : useRespect
@@ -499,7 +512,9 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
   const [capEnabled,  setCapEnabled]  = useState(false)
   const [capType,     setCapType]     = useState('attacks')
   const [capValue,    setCapValue]    = useState('')
-  const [includeBonusRespect, setIncludeBonusRespect] = useState(false)
+  // 'none' | 'default' (10 respect per bonus attack) | 'full' (actual bonus respect) | 'custom'
+  const [bonusRespectMode,  setBonusRespectMode]  = useState('default')
+  const [bonusRespectValue, setBonusRespectValue] = useState('')
   const [paidSet,     setPaidSet]     = useState(new Set())
   const [hitsSaved,   setHitsSaved]   = useState(!!initialHitsSaved)
   const [saving,      setSaving]      = useState(false)
@@ -522,7 +537,15 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
           setTotalAmount(p.settings.totalAmount ?? '')
           setFactionShare(p.settings.factionShare ?? 10); setCapEnabled(p.settings.capEnabled ?? false)
           setCapType(p.settings.capType ?? 'attacks'); setCapValue(p.settings.capValue ?? '')
-          setIncludeBonusRespect(p.settings.includeBonusRespect ?? false)
+          // Back-compat: older saved wars only have the boolean includeBonusRespect.
+          // Preserve what they were actually paid out as (true→full, false→none);
+          // only a war with no saved settings at all gets the new 'default' (10/attack).
+          if (p.settings.bonusRespectMode) {
+            setBonusRespectMode(p.settings.bonusRespectMode)
+          } else if ('includeBonusRespect' in p.settings) {
+            setBonusRespectMode(p.settings.includeBonusRespect ? 'full' : 'none')
+          }
+          setBonusRespectValue(p.settings.bonusRespectValue ?? '')
           setSplitMode(p.settings.splitMode ?? 'weighted')
           setExcluded(p.settings.excluded ?? [])
           setExcludedTo(p.settings.excludedTo ?? 'faction')
@@ -546,13 +569,13 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
     .sort((a, b) => (a.username || '').localeCompare(b.username || ''))
     .map(m => {
       const ov = overrides[m.torn_user_id]
-      const base = { attacker_id: m.torn_user_id, attacker_name: m.username, war_hits: 0, outside_attacks: 0, assists: 0, friendly_hits: 0, war_respect_gained: 0, bonus_respect: 0 }
+      const base = { attacker_id: m.torn_user_id, attacker_name: m.username, war_hits: 0, outside_attacks: 0, assists: 0, friendly_hits: 0, war_respect_gained: 0, bonus_respect: 0, bonus_count: 0 }
       return ov ? { ...base, ...ov } : base
     })
   const allStats = [...mergedStats, ...rosterOnly]
 
   const isEven   = splitMode === 'even'
-  const settings = { splitMode, excluded, excludedTo, warPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue: parseFloat(capValue) || 0, totalAmount, factionShare, includeBonusRespect }
+  const settings = { splitMode, excluded, excludedTo, warPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue: parseFloat(capValue) || 0, totalAmount, factionShare, bonusRespectMode, bonusRespectValue }
   const rows         = computePayouts(allStats, settings)
   const totalUnits   = rows.reduce((s, r) => s + r.units, 0)
   const amount       = parseFloat(totalAmount) || 0
@@ -775,12 +798,27 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
               style={{ ...inputStyle, width: '130px' }} />
 
             {capType === 'respect' && (
-              <button onClick={() => setIncludeBonusRespect(v => !v)} title="Chain-milestone bonus respect (10x, 25x, 50x hits, etc.) is excluded from payout respect by default" style={{
-                padding: '5px 14px', borderRadius: '8px', fontSize: '12px', cursor: 'pointer',
-                border: `1px solid ${includeBonusRespect ? 'rgba(245,158,11,0.5)' : 'rgba(255,255,255,0.1)'}`,
-                background: includeBonusRespect ? 'rgba(245,158,11,0.1)' : 'transparent',
-                color: includeBonusRespect ? '#f59e0b' : "var(--text-muted)",
-              }}>{includeBonusRespect ? '✓ Bonus Respect Included' : 'Bonus Respect Excluded'}</button>
+              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }} title="What each chain-milestone bonus attack (10x, 25x, 50x hits, etc.) is worth toward payout respect">
+                {[
+                  ['none',    '0'],
+                  ['default', '10/attack'],
+                  ['full',    'Full amount'],
+                  ['custom',  'Custom'],
+                ].map(([m, label]) => (
+                  <button key={m} onClick={() => setBonusRespectMode(m)} style={{
+                    padding: '5px 10px', borderRadius: '8px', fontSize: '11px', cursor: 'pointer',
+                    border: `1px solid ${bonusRespectMode === m ? 'rgba(245,158,11,0.5)' : 'rgba(255,255,255,0.08)'}`,
+                    background: bonusRespectMode === m ? 'rgba(245,158,11,0.1)' : 'transparent',
+                    color: bonusRespectMode === m ? '#f59e0b' : "var(--text-muted)",
+                  }}>{label}</button>
+                ))}
+                {bonusRespectMode === 'custom' && (
+                  <input type="number" min="0" step="0.01" value={bonusRespectValue}
+                    onChange={e => setBonusRespectValue(e.target.value)}
+                    placeholder="Respect / attack"
+                    style={{ ...inputStyle, width: '110px' }} />
+                )}
+              </div>
             )}
           </>}
         </div>}
