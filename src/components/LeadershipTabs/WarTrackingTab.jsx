@@ -853,6 +853,7 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
               <tr>
                 <th style={th('left')}>Member</th>
                 <th style={th()}>War Hits</th>
+                <th style={th()}>Bonus Hits</th>
                 <th style={th()}>Outside</th>
                 <th style={th()}>Assists</th>
                 <th style={th()}>Friendly</th>
@@ -907,6 +908,7 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
                       </span>
                     </td>
                     <td style={td()}>{r.war_hits || 0}</td>
+                    <td style={{ ...td(), color: (r.bonus_count || 0) > 0 ? '#f59e0b' : "var(--text-faint)" }} title="Already counted within War Hits above — shown separately for visibility only">{r.bonus_count || 0}</td>
                     <td style={td()}>{r.outside_attacks || 0}</td>
                     <td style={td()}>{r.assists || 0}</td>
                     <td style={{ ...td(), color: (r.friendly_hits || 0) > 0 ? '#fb923c' : "var(--text-faint)" }}>{r.friendly_hits || 0}</td>

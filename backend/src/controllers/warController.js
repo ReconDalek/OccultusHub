@@ -1159,7 +1159,23 @@ export async function getWarDetails(request, env) {
     // Archived / verified data from summary_json
     if (war.summary_json) {
       const archived = JSON.parse(war.summary_json);
-      return jsonResponse({ war, summary: archived.totals || {}, attackerStats: archived.attackerStats || [], defendStats: archived.defendStats || [], fromSummary: true, roster });
+      let archivedAttackerStats = archived.attackerStats || [];
+      // summary_json saved before bonus_count existed has no such field —
+      // backfill it from raw war_attacks (still present pre-payout) rather
+      // than silently treating every member's bonus attacks as zero.
+      if (archivedAttackerStats.length && archivedAttackerStats.every(r => r.bonus_count === undefined)) {
+        const { results: bonusRows } = await env.DB.prepare(
+          `SELECT attacker_id, COUNT(*) AS bonus_count
+           FROM war_attacks
+           WHERE ranked_war_id=? AND attacker_id>0 AND attack_type='war_attack'
+             AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000)
+           GROUP BY attacker_id`
+        ).bind(warId).all();
+        const bonusCountMap = {};
+        for (const r of bonusRows || []) bonusCountMap[r.attacker_id] = r.bonus_count;
+        archivedAttackerStats = archivedAttackerStats.map(r => ({ ...r, bonus_count: bonusCountMap[r.attacker_id] ?? 0 }));
+      }
+      return jsonResponse({ war, summary: archived.totals || {}, attackerStats: archivedAttackerStats, defendStats: archived.defendStats || [], fromSummary: true, roster });
     }
 
     return jsonResponse({ war, summary: {}, attackerStats: [], defendStats: [], fromSummary: false, roster });
