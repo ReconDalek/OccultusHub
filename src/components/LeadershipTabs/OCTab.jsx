@@ -1258,6 +1258,9 @@ function RotationSuggestionsSection() {
   const [triggering, setTriggering] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [resetScope, setResetScope] = useState('pending')
+  const [fitMember, setFitMember] = useState('')
+  const [fits, setFits] = useState(null)
+  const [fitsLoading, setFitsLoading] = useState(false)
 
   const load = () => {
     setLoading(true)
@@ -1279,6 +1282,16 @@ function RotationSuggestionsSection() {
   }
 
   useEffect(() => { load() }, [])
+
+  useEffect(() => {
+    if (!fitMember) { setFits(null); return }
+    setFitsLoading(true)
+    fetch(`${API_BASE_URL}/api/leadership/oc/rotation/member-fit?torn_user_id=${fitMember}`, { headers: authHeaders() })
+      .then(r => r.json())
+      .then(d => setFits(d.fits || []))
+      .catch(() => setFits([]))
+      .finally(() => setFitsLoading(false))
+  }, [fitMember])
 
   async function handleTrigger() {
     setTriggering(true)
@@ -1367,6 +1380,52 @@ function RotationSuggestionsSection() {
           </button>
         </div>
       </div>
+
+      {outlook && (
+        <div style={{
+          display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px',
+          padding: '10px 14px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.02)',
+        }}>
+          <span style={{ fontSize: '12px', color: "var(--text-secondary)", whiteSpace: 'nowrap' }}>Where should this member go?</span>
+          <select
+            value={fitMember}
+            onChange={e => setFitMember(e.target.value)}
+            style={{
+              padding: '6px 10px', borderRadius: '6px', fontSize: '12px', border: '1px solid rgba(255,255,255,0.12)',
+              background: 'rgba(255,255,255,0.05)', color: '#f4f4f5',
+            }}
+          >
+            <option value="">Select a member not in an OC…</option>
+            {outlook.free_members.map(m => <option key={m.torn_user_id} value={m.torn_user_id}>{m.username}</option>)}
+          </select>
+
+          {fitsLoading && <span style={{ fontSize: '12px', color: "var(--text-faint)" }}>Checking…</span>}
+
+          {!fitsLoading && fits && (
+            <div style={{ flex: '1 1 100%', marginTop: '6px', fontSize: '13px' }}>
+              {fits.length === 0 && (
+                <span style={{ color: "var(--text-faint)" }}>No open position they're a good enough fit for right now.</span>
+              )}
+              {fits.map(f => (
+                <div key={`${f.crime_id}-${f.position}`} style={{ color: "var(--text-secondary)", padding: '3px 0' }}>
+                  <strong style={{ color: '#d4d4d8' }}>{f.crime_name} — {f.position_label || f.position}</strong>
+                  {' '}
+                  <a
+                    href={`https://www.torn.com/factions.php?step=your#/tab=crimes&crimeId=${f.crime_id}`}
+                    target="_blank" rel="noopener noreferrer"
+                    style={{ color: "var(--text-faint)", fontSize: '11px', textDecoration: 'none' }}
+                  >
+                    #{f.crime_id}
+                  </a>
+                  {f.pass_rate != null
+                    ? <span style={{ color: "var(--text-faint)", fontSize: '12px' }}> · {f.pass_rate}%</span>
+                    : <span style={{ color: '#fbbf24', fontSize: '11px' }}> (trial — no history yet)</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {outlook && (outlook.free_members.length > 0 || outlook.soon_free_members.length > 0 || outlook.tier_recommendations.length > 0) && (
         <div style={{

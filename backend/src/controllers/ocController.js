@@ -1818,3 +1818,75 @@ export async function getRotationOutlook(request, env, user) {
     return errorResponse('Failed to fetch rotation outlook: ' + e.message, 500);
   }
 }
+
+// ── GET /api/leadership/oc/rotation/member-fit?torn_user_id= ─────────────────
+// For ONE member, rank every currently-vacant slot in an enabled Recruiting
+// crime by how well-suited THEY are for it — deliberately not a competitive
+// match against other members (that's what the scheduler itself does), just
+// "where would this person personally do best right now." Slots they don't
+// clear the threshold for (and aren't promotion-eligible for) are left out
+// entirely rather than shown with a bad score.
+export async function getMemberFit(request, env, user) {
+  try {
+    const url = new URL(request.url);
+    const tornUserId = parseInt(url.searchParams.get('torn_user_id'), 10);
+    if (!tornUserId) return errorResponse('torn_user_id is required', 400);
+
+    const { results: configRows } = await env.DB.prepare(`SELECT * FROM oc_rotation_config WHERE enabled = 1`).all();
+    if (!configRows.length) return jsonResponse({ fits: [] });
+    const configByName = new Map(configRows.map(r => [r.crime_name, r]));
+    const enabledNames = [...configByName.keys()];
+    const namePlaceholders = enabledNames.map(() => '?').join(',');
+
+    const { results: vacantSlots } = await env.DB.prepare(`
+      SELECT s.crime_id, s.position, s.position_label, s.position_number,
+             c.name AS crime_name, c.difficulty
+      FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
+      WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL AND c.name IN (${namePlaceholders})
+    `).bind(OCC1_FACTION_ID, ...enabledNames).all();
+    if (!vacantSlots.length) return jsonResponse({ fits: [] });
+
+    const { results: cprRows } = await env.DB.prepare(
+      `SELECT crime_name, position, best_pass_rate FROM oc_member_cpr WHERE torn_user_id = ? AND crime_name IN (${namePlaceholders})`
+    ).bind(tornUserId, ...enabledNames).all();
+    const cprByKey = new Map(cprRows.map(r => [`${r.crime_name}|${r.position}`, r.best_pass_rate]));
+
+    const { results: weightRows } = await env.DB.prepare(
+      `SELECT crime_name, position, position_number, weight FROM oc_position_weights WHERE crime_name IN (${namePlaceholders})`
+    ).bind(...enabledNames).all();
+    const weightMap = new Map(weightRows.map(w => [`${w.crime_name}|${w.position}|${w.position_number}`, w.weight]));
+
+    const nameToDifficulty = await getCrimeNameDifficultyMap(env);
+    const promotionEligibility = await getPromotionEligibility(env, configByName, nameToDifficulty);
+    const memberPromo = promotionEligibility.get(tornUserId);
+
+    const fits = [];
+    for (const slot of vacantSlots) {
+      const threshold = configByName.get(slot.crime_name).min_pass_rate;
+      const weight = weightMap.get(`${slot.crime_name}|${slot.position}|${slot.position_number}`) ?? 100;
+      const rate = cprByKey.get(`${slot.crime_name}|${slot.position}`);
+
+      if (rate != null) {
+        if (rate < threshold) continue; // not a good enough chance for this one — leave it out
+        fits.push({
+          crime_id: slot.crime_id, crime_name: slot.crime_name, difficulty: slot.difficulty,
+          position: slot.position, position_label: slot.position_label,
+          pass_rate: rate, is_trial: false, score: Math.round(rate * (weight / 100) * 10) / 10,
+        });
+      } else if (memberPromo?.has(slot.crime_name)) {
+        fits.push({
+          crime_id: slot.crime_id, crime_name: slot.crime_name, difficulty: slot.difficulty,
+          position: slot.position, position_label: slot.position_label,
+          pass_rate: null, is_trial: true, score: Math.round(memberPromo.get(slot.crime_name) * (weight / 100) * 10) / 10,
+        });
+      }
+      // else: no history and not promotion-eligible for this crime — left out
+    }
+    fits.sort((a, b) => b.score - a.score);
+
+    return jsonResponse({ fits });
+  } catch (e) {
+    console.error('getMemberFit error:', e);
+    return errorResponse('Failed to fetch member fit: ' + e.message, 500);
+  }
+}

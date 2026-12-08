@@ -1166,6 +1166,9 @@ export async function handleRequest(request, env, ctx) {
     if (pathname === '/api/leadership/oc/rotation/outlook' && method === 'GET') {
       return ocController.getRotationOutlook(request, env, user);
     }
+    if (pathname === '/api/leadership/oc/rotation/member-fit' && method === 'GET') {
+      return ocController.getMemberFit(request, env, user);
+    }
     if (pathname === '/api/leadership/oc/inactivity/member' && method === 'GET') {
       return ocInactivityController.getMemberInactivity(request, env, user);
     }
