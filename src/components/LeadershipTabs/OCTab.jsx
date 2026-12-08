@@ -1249,6 +1249,25 @@ const SUGGESTION_STATUS_STYLE = {
   superseded:            { label: 'Superseded',         color: "var(--text-faint)" },
 }
 
+function FitRow({ f }) {
+  return (
+    <div style={{ color: "var(--text-secondary)", padding: '3px 0' }}>
+      <strong style={{ color: '#d4d4d8' }}>{f.crime_name} — {f.position_label || f.position}</strong>
+      {' '}
+      <a
+        href={`https://www.torn.com/factions.php?step=your#/tab=crimes&crimeId=${f.crime_id}`}
+        target="_blank" rel="noopener noreferrer"
+        style={{ color: "var(--text-faint)", fontSize: '11px', textDecoration: 'none' }}
+      >
+        #{f.crime_id}
+      </a>
+      {f.pass_rate != null
+        ? <span style={{ color: "var(--text-faint)", fontSize: '12px' }}> · {f.pass_rate}%</span>
+        : <span style={{ color: '#fbbf24', fontSize: '11px' }}> (trial — no history yet)</span>}
+    </div>
+  )
+}
+
 function RotationSuggestionsSection() {
   const [data, setData] = useState(null)
   const [stats, setStats] = useState(null)
@@ -1406,22 +1425,15 @@ function RotationSuggestionsSection() {
               {fits.length === 0 && (
                 <span style={{ color: "var(--text-faint)" }}>No open position they're a good enough fit for right now.</span>
               )}
-              {fits.map(f => (
-                <div key={`${f.crime_id}-${f.position}`} style={{ color: "var(--text-secondary)", padding: '3px 0' }}>
-                  <strong style={{ color: '#d4d4d8' }}>{f.crime_name} — {f.position_label || f.position}</strong>
-                  {' '}
-                  <a
-                    href={`https://www.torn.com/factions.php?step=your#/tab=crimes&crimeId=${f.crime_id}`}
-                    target="_blank" rel="noopener noreferrer"
-                    style={{ color: "var(--text-faint)", fontSize: '11px', textDecoration: 'none' }}
-                  >
-                    #{f.crime_id}
-                  </a>
-                  {f.pass_rate != null
-                    ? <span style={{ color: "var(--text-faint)", fontSize: '12px' }}> · {f.pass_rate}%</span>
-                    : <span style={{ color: '#fbbf24', fontSize: '11px' }}> (trial — no history yet)</span>}
-                </div>
-              ))}
+              {fits.length > 0 && <FitRow f={fits[0]} />}
+              {fits.length > 1 && (
+                <>
+                  <div style={{ fontSize: '11px', color: "var(--text-faint)", textTransform: 'uppercase', letterSpacing: '0.04em', margin: '8px 0 2px', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '6px' }}>
+                    Other roles
+                  </div>
+                  {fits.slice(1).map(f => <FitRow key={`${f.crime_id}-${f.position}`} f={f} />)}
+                </>
+              )}
             </div>
           )}
         </div>
