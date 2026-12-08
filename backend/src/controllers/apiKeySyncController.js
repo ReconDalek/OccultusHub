@@ -10,9 +10,13 @@ import { checkBotSecret } from './ocInactivityController.js';
 export async function getApiKeysForBot(request, env) {
   if (!checkBotSecret(request, env)) return errorResponse('Unauthorized', 401);
   try {
+    // Same api_key_disabled filter every other key-selection query in this
+    // backend uses — a key the site has already flagged dead/inactive has
+    // no business being handed to the bot to try as if it were healthy.
     const { results } = await env.DB.prepare(
       `SELECT torn_user_id, username, faction_id, faction_position, api_key
-       FROM users WHERE api_key IS NOT NULL AND api_key != ''`
+       FROM users WHERE api_key IS NOT NULL AND api_key != ''
+       AND (api_key_disabled IS NULL OR api_key_disabled = 0)`
     ).all();
 
     const keys = [];
