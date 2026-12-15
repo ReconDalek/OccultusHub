@@ -1224,8 +1224,12 @@ async function getMemberAvailability(env) {
     const existing = remainingByMember.get(row.torn_user_id);
     if (existing === undefined || hours < existing) remainingByMember.set(row.torn_user_id, hours);
   }
-  const excludedBusyIds = new Set([...remainingByMember].filter(([, h]) => h > FORWARD_BOOK_REMAINING_HOURS).map(([uid]) => uid));
-  const soonFreeIds = new Set([...remainingByMember].filter(([, h]) => h <= FORWARD_BOOK_REMAINING_HOURS).map(([uid]) => uid));
+  // >= not > — FORWARD_BOOK_REMAINING_HOURS (24) equals ROLE_PROGRESS_DURATION_HOURS
+  // (24), so a member who just joined (progress=0, full 24h remaining) sat
+  // exactly on that boundary and fell into "soon free" instead of busy —
+  // found live when a just-joined member was immediately re-suggested.
+  const excludedBusyIds = new Set([...remainingByMember].filter(([, h]) => h >= FORWARD_BOOK_REMAINING_HOURS).map(([uid]) => uid));
+  const soonFreeIds = new Set([...remainingByMember].filter(([, h]) => h < FORWARD_BOOK_REMAINING_HOURS).map(([uid]) => uid));
 
   const { results: members } = await env.DB.prepare(
     `SELECT torn_user_id, username FROM faction_members WHERE faction_id = ? AND is_active = 1`
@@ -1572,13 +1576,20 @@ async function computeOptimalAssignments(env) {
   // slot alongside another filled one, AND whichever role IS actively
   // progressing has <= STAGGER_REMAINING_HOURS left.
   const { results: allFilledSlots } = await env.DB.prepare(`
-    SELECT s.crime_id, s.progress
+    SELECT s.crime_id, s.progress, s.torn_user_id
     FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
     WHERE c.faction_id = ? AND c.status IN ('Recruiting', 'Planning') AND c.name IN (${namePlaceholders})
       AND s.torn_user_id IS NOT NULL
   `).bind(OCC1_FACTION_ID, ...enabledNames).all();
   const filledByCrime = new Map();
   for (const row of allFilledSlots) (filledByCrime.get(row.crime_id) ?? filledByCrime.set(row.crime_id, []).get(row.crime_id)).push(row);
+  // A member can only ever hold one slot per crime (Torn structural fact,
+  // true regardless of busy/soon-free math) — found live: Recon- had
+  // already joined Imitator in #2604293, yet got suggested for that same
+  // crime's Interrogator slot too, because their join's progress was still
+  // 0% and the remaining-hours busy check misread that as "soon free"
+  // rather than "just started, busy for the long haul".
+  const alreadyInCrime = new Set(allFilledSlots.map(r => `${r.torn_user_id}|${r.crime_id}`));
 
   function queueGatePasses(crimeId) {
     const filled = filledByCrime.get(crimeId);
@@ -1609,6 +1620,7 @@ async function computeOptimalAssignments(env) {
     const candidates = cprByCrimePosition.get(`${slot.crime_name}|${slot.position}`) ?? [];
     for (const c of candidates) {
       if (!availableIds.has(c.torn_user_id)) continue;
+      if (alreadyInCrime.has(`${c.torn_user_id}|${slot.crime_id}`)) continue;
       if (c.best_pass_rate < threshold) continue;
       const maxTier = maxDirectTierByMember.get(c.torn_user_id) ?? 0;
       if (maxTier - slot.difficulty > MAX_TIER_PUSH_DOWN) continue; // never more than 1 tier below what they're proven at
@@ -1649,7 +1661,7 @@ async function computeOptimalAssignments(env) {
 
     const trialPool = [...promotionEligibility.entries()]
       .filter(([uid, targets]) =>
-        availableIds.has(uid) && !usedMembers.has(uid) &&
+        availableIds.has(uid) && !usedMembers.has(uid) && !alreadyInCrime.has(`${uid}|${slot.crime_id}`) &&
         targets.has(slot.crime_name) && !hasCprForSlot.has(`${uid}|${slot.crime_name}|${slot.position}`))
       .map(([uid, targets]) => ({ torn_user_id: uid, score: targets.get(slot.crime_name) * scoreMultiplier(uid) }))
       .sort((a, b) => b.score - a.score);
