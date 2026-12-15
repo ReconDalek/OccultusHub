@@ -733,6 +733,7 @@ export async function getMyBestRole(request, env, user) {
         position_label: won.slot.position_label,
         pass_rate: won.pass_rate_used,
         is_trial: won.is_trial,
+        threshold: result.configByName.get(won.slot.crime_name)?.min_pass_rate ?? null,
       },
     });
   } catch (e) {
