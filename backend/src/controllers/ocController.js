@@ -1435,8 +1435,21 @@ async function computeOptimalAssignments(env) {
   // up front so the "should we even start a new crime" viability check below
   // can use the exact same candidate pools as the matching pass further down.
   const availability = await getMemberAvailability(env);
-  const { availableIds, soonFreeIds } = availability;
-  if (!availableIds.size) return { note: 'no available (non-busy, active) members' };
+  const { soonFreeIds } = availability;
+
+  // A member already holding a pending suggestion (in ANY crime) is pulled
+  // out of the matching pool entirely — found via a real case where the
+  // same top-scoring member got suggested into a second, different crime
+  // once it became eligible on a later poll, since the one-suggestion-
+  // per-crime rule only ever checked the crime, never the member. Once
+  // their outstanding suggestion resolves (joined, stale, etc.) they're
+  // candidates again.
+  const { results: pendingMemberRows } = await env.DB.prepare(
+    `SELECT DISTINCT torn_user_id FROM oc_rotation_suggestions WHERE status = 'pending'`
+  ).all();
+  const membersWithPendingSuggestion = new Set(pendingMemberRows.map(r => r.torn_user_id));
+  const availableIds = new Set([...availability.availableIds].filter(id => !membersWithPendingSuggestion.has(id)));
+  if (!availableIds.size) return { note: 'no available (non-busy, active, not-already-suggested) members' };
   const scoreMultiplier = uid => soonFreeIds.has(uid) ? SOON_FREE_HANDICAP : 1;
 
   const { results: cprRows } = await env.DB.prepare(
