@@ -1164,8 +1164,11 @@ export async function refreshOcCrimes(request, env, user) {
 // The problem being solved: members sitting idle for days waiting their turn
 // in a half-filled crime wastes far more than it should — the goal is to
 // always have a best-available member lined up for the best-available vacant
-// slot, filling at most "ongoing + 1" crime instances per crime type at a
-// time so new slots don't open faster than the roster can finish them.
+// slot. New (fully-vacant) instances of a crime name are only opened for
+// suggestion as needed to keep SUPPLY_LOOKAHEAD_DAYS worth of vacant
+// positions queued up across that crime name's ongoing instances — not a
+// flat "+1 at a time" — so new slots don't open faster than the roster can
+// finish them, but also don't sit idle just because one was already opened.
 //
 // This never writes to Torn — it only recommends (`oc_rotation_suggestions`)
 // and then, on the next poll, checks what actually happened to that slot.
@@ -1182,6 +1185,9 @@ const VIABILITY_COVERAGE_THRESHOLD = 0.5; // min fraction of a new crime's total
 const OVERQUALIFIED_HANDICAP = 0.5; // a member already eligible for a HIGHER tier is only used on a lower-tier slot if nobody else is available for it
 const MAX_TIER_PUSH_DOWN = 1; // hard cap — never propose a member for a slot more than this many tiers below their proven max
 const STALE_SUGGESTION_HOURS = 12; // a pending suggestion nobody acted on this long stops blocking its crime — matches the "stuck 12h+" stat
+const SUPPLY_LOOKAHEAD_DAYS = 3; // keep at least this many days worth of vacant positions (1 position ~= 1 day, per the one-role-at-a-time pacing) queued per crime name before opening more brand-new instances
+const NEW_CRIME_SUGGESTION_LIMIT = 2; // a brand-new (zero-filled) crime can take 2 suggestions at once — one becomes the active role, one waits behind it, which the queue gate already treats as a non-backlog state
+const ONGOING_CRIME_SUGGESTION_LIMIT = 1; // an instance that already has a filled/active role only gets suggested its next slot one at a time
 const CPR_REPORT_MIN_INTERVAL_SECONDS = 10; // userscript rate limit on /api/oc/cpr-observations
 const BEST_ROLE_BETA_USER_IDS = new Set([2741093]); // staged rollout for the in-page "suggested role" box — expand later
 
@@ -1534,36 +1540,64 @@ async function computeOptimalAssignments(env) {
     return totalWeight > 0 ? (coveredWeight / totalWeight) >= VIABILITY_COVERAGE_THRESHOLD : true;
   }
 
-  // "Ongoing + 1" throughput cap: per crime_name, every instance with at
-  // least one filled slot counts as ongoing (always allowed, to keep it
-  // moving toward Planning); a brand-new, fully-vacant instance is only
-  // added as the "+1" if it clears the viability check above.
+  // Supply-of-vacant-positions cap: per crime_name, every ongoing instance
+  // (Planning, or Recruiting with at least one join) stays open regardless,
+  // and its remaining vacant slots count as already-queued future supply
+  // (~1 day of joinable positions each, per the one-role-at-a-time pacing).
+  // Brand-new, fully-vacant Recruiting instances are opened — as many as
+  // needed, oldest first, each clearing the viability check — only once
+  // that supply would otherwise run under SUPPLY_LOOKAHEAD_DAYS. Replaces
+  // the old flat "ongoing + 1" cap, which stayed at +1 even when dozens of
+  // positions were already sitting open across other crime names.
   const { results: fillInfo } = await env.DB.prepare(`
-    SELECT c.id AS crime_id, c.name AS crime_name,
+    SELECT c.id AS crime_id, c.name AS crime_name, c.status AS status,
            COUNT(*) AS total_slots,
            SUM(CASE WHEN s.torn_user_id IS NOT NULL THEN 1 ELSE 0 END) AS filled_slots
     FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
-    WHERE c.faction_id = ? AND c.status = 'Recruiting' AND c.name IN (${namePlaceholders})
+    WHERE c.faction_id = ? AND c.status IN ('Recruiting', 'Planning') AND c.name IN (${namePlaceholders})
     GROUP BY c.id
   `).bind(OCC1_FACTION_ID, ...enabledNames).all();
+  const fillInfoByCrimeId = new Map(fillInfo.map(r => [r.crime_id, r]));
+  function crimeSuggestionLimit(crimeId) {
+    const info = fillInfoByCrimeId.get(crimeId);
+    return (!info || info.filled_slots === 0) ? NEW_CRIME_SUGGESTION_LIMIT : ONGOING_CRIME_SUGGESTION_LIMIT;
+  }
 
   const allowedCrimeIds = new Set();
   const byCrimeName = new Map();
   for (const row of fillInfo) (byCrimeName.get(row.crime_name) ?? byCrimeName.set(row.crime_name, []).get(row.crime_name)).push(row);
   for (const instances of byCrimeName.values()) {
-    const fresh = instances.filter(i => i.filled_slots === 0).sort((a, b) => a.crime_id - b.crime_id);
-    for (const i of instances) if (i.filled_slots > 0) allowedCrimeIds.add(i.crime_id);
-    if (fresh.length && isViableNewCrime(fresh[0].crime_name)) allowedCrimeIds.add(fresh[0].crime_id);
+    let supplyDays = 0;
+    for (const i of instances) {
+      if (i.status === 'Planning' || i.filled_slots > 0) {
+        allowedCrimeIds.add(i.crime_id);
+        supplyDays += (i.total_slots - i.filled_slots);
+      }
+    }
+    const fresh = instances
+      .filter(i => i.status === 'Recruiting' && i.filled_slots === 0)
+      .sort((a, b) => a.crime_id - b.crime_id);
+    for (const i of fresh) {
+      if (supplyDays >= SUPPLY_LOOKAHEAD_DAYS) break;
+      if (!isViableNewCrime(i.crime_name)) break; // no plausible candidates yet — wait, don't force it just to hit the lookahead
+      allowedCrimeIds.add(i.crime_id);
+      supplyDays += i.total_slots;
+    }
   }
 
-  // Only one outstanding suggestion per crime at a time — a crime that
-  // already has a pending suggestion isn't offered a second one until that
-  // one resolves (joined, superseded, etc).
-  const { results: pendingCrimes } = await env.DB.prepare(
-    `SELECT DISTINCT crime_id FROM oc_rotation_suggestions WHERE status = 'pending'`
+  // A crime stops being offered further suggestions once it's already at its
+  // crimeSuggestionLimit of outstanding pending ones (2 for a brand-new
+  // crime — one active pick plus one safely queued behind it; 1 for an
+  // ongoing one) — not simply "has any pending suggestion at all", so a
+  // brand-new crime can still pick up its second suggestion on a later poll
+  // if the first pass only found one viable candidate.
+  const { results: pendingCountRows } = await env.DB.prepare(
+    `SELECT crime_id, COUNT(*) AS n FROM oc_rotation_suggestions WHERE status = 'pending' GROUP BY crime_id`
   ).all();
-  const crimesWithPendingSuggestion = new Set(pendingCrimes.map(r => r.crime_id));
-  for (const id of crimesWithPendingSuggestion) allowedCrimeIds.delete(id);
+  const pendingCountByCrime = new Map(pendingCountRows.map(r => [r.crime_id, r.n]));
+  for (const [crimeId, count] of pendingCountByCrime) {
+    if (count >= crimeSuggestionLimit(crimeId)) allowedCrimeIds.delete(crimeId);
+  }
 
   // Queue gate — applies to BOTH Recruiting and Planning, confirmed against
   // real production data: Torn only progresses ONE role per crime at a
@@ -1606,7 +1640,9 @@ async function computeOptimalAssignments(env) {
   // own timeline. The queue gate above and the one-suggestion-per-crime
   // rule still apply to both phases equally.
   const inScopeSlots = vacantSlots.filter(s => {
-    const baseAllowed = s.status === 'Planning' ? !crimesWithPendingSuggestion.has(s.crime_id) : allowedCrimeIds.has(s.crime_id);
+    const baseAllowed = s.status === 'Planning'
+      ? (pendingCountByCrime.get(s.crime_id) ?? 0) < crimeSuggestionLimit(s.crime_id)
+      : allowedCrimeIds.has(s.crime_id);
     return baseAllowed && queueGatePasses(s.crime_id);
   });
   if (!inScopeSlots.length) return { note: 'no crime is currently due its next slot (cap, pending suggestion, queue, or viability gate)' };
@@ -1633,16 +1669,20 @@ async function computeOptimalAssignments(env) {
 
   const usedSlotIds = new Set();
   const usedMembers = new Set();
-  const usedCrimeIds = new Set(); // only one suggestion per crime per pass
+  // Seeded from existing pending suggestions so this pass only fills the
+  // remaining headroom up to crimeSuggestionLimit (2 for a brand-new crime,
+  // 1 for an ongoing one) — not a flat one-per-crime-per-pass cap.
+  const crimeSuggestionCount = new Map(pendingCountByCrime);
   const assignments = [];
   const slotKeyOf = s => `${s.crime_id}|${s.position_id}`;
 
   for (const p of pairs) {
     const key = slotKeyOf(p.slot);
-    if (usedSlotIds.has(key) || usedMembers.has(p.torn_user_id) || usedCrimeIds.has(p.slot.crime_id)) continue;
+    const count = crimeSuggestionCount.get(p.slot.crime_id) ?? 0;
+    if (usedSlotIds.has(key) || usedMembers.has(p.torn_user_id) || count >= crimeSuggestionLimit(p.slot.crime_id)) continue;
     usedSlotIds.add(key);
     usedMembers.add(p.torn_user_id);
-    usedCrimeIds.add(p.slot.crime_id);
+    crimeSuggestionCount.set(p.slot.crime_id, count + 1);
     assignments.push(p);
   }
 
@@ -1653,7 +1693,8 @@ async function computeOptimalAssignments(env) {
   const slotsWithAnyDirectCandidate = new Set(pairs.map(p => slotKeyOf(p.slot)));
   for (const slot of inScopeSlots) {
     const key = slotKeyOf(slot);
-    if (usedSlotIds.has(key) || usedCrimeIds.has(slot.crime_id) || slotsWithAnyDirectCandidate.has(key)) continue;
+    const count = crimeSuggestionCount.get(slot.crime_id) ?? 0;
+    if (usedSlotIds.has(key) || count >= crimeSuggestionLimit(slot.crime_id) || slotsWithAnyDirectCandidate.has(key)) continue;
 
     const slotWeight = weightMap.get(`${slot.crime_name}|${slot.position}|${slot.position_number}`) ?? 100;
     const avgWeight = avgWeightByCrime.get(slot.crime_name) ?? 100;
@@ -1670,7 +1711,7 @@ async function computeOptimalAssignments(env) {
       const pick = trialPool[0];
       usedSlotIds.add(key);
       usedMembers.add(pick.torn_user_id);
-      usedCrimeIds.add(slot.crime_id);
+      crimeSuggestionCount.set(slot.crime_id, count + 1);
       assignments.push({ slot, torn_user_id: pick.torn_user_id, score: pick.score, pass_rate_used: null, is_trial: true });
     }
   }
