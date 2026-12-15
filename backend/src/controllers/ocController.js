@@ -723,6 +723,19 @@ export async function getMyBestRole(request, env, user) {
     const won = result.assignments.find(a => a.torn_user_id === user.tornUserId);
     if (!won) return jsonResponse({ enabled: true, eligible: false, reason: 'not the best fit for any open role right now' });
 
+    // Only true when this crime is still Recruiting AND already has a
+    // filled slot — by construction, the stagger gate already guarantees
+    // that filled slot is within STAGGER_REMAINING_HOURS of done, or this
+    // crime wouldn't have been in scope at all. A brand-new (0-filled)
+    // crime or a Planning-phase pick has no "previous role" to reference.
+    let previousRoleNearDone = false;
+    if (won.slot.status === 'Recruiting') {
+      const filledRow = await env.DB.prepare(
+        `SELECT 1 FROM oc_crime_slots WHERE crime_id = ? AND torn_user_id IS NOT NULL LIMIT 1`
+      ).bind(won.slot.crime_id).first();
+      previousRoleNearDone = !!filledRow;
+    }
+
     return jsonResponse({
       enabled: true,
       eligible: true,
@@ -734,6 +747,7 @@ export async function getMyBestRole(request, env, user) {
         pass_rate: won.pass_rate_used,
         is_trial: won.is_trial,
         threshold: result.configByName.get(won.slot.crime_name)?.min_pass_rate ?? null,
+        previous_role_near_done: previousRoleNearDone,
       },
     });
   } catch (e) {
