@@ -531,9 +531,6 @@ export async function suggestTeamsBatch(request, env, user) {
   }
 }
 
-// ── GET /api/leadership/oc/roster?faction_id=&crime_name= ────────────────────
-// Active faction members + their best-known CPR per position for this crime —
-// feeds the Custom Team Builder's manual member pickers.
 // ── POST /api/oc/cpr-observations ─────────────────────────────────────────
 // The userscript reads live checkpoint-pass-rate numbers straight off the
 // Torn crimes tab: a vacant slot shows the VIEWING member's own predicted
@@ -543,7 +540,10 @@ export async function suggestTeamsBatch(request, env, user) {
 // catches a member's rate rising over time even if they haven't joined that
 // crime in a while, and fills in crimes/positions nobody here has ever run.
 //
-// Body: { observations: [{ type: 'self' | 'other', torn_user_id?, crime_name, position, pass_rate }, ...] }
+// Body: {
+//   observations: [{ type: 'self' | 'other', torn_user_id?, crime_name, position, pass_rate }, ...],
+//   slots?: [{ crime_id, status: 'recruiting' | 'active', position, filled, torn_user_id? }, ...]
+// }
 // `type: 'self'` is always attributed to the AUTHENTICATED caller's own
 // torn_user_id — the client-sent torn_user_id (if any) is ignored for that
 // case, so a member can never submit a self-observation as someone else.
@@ -552,11 +552,33 @@ export async function suggestTeamsBatch(request, env, user) {
 // member-submitted data (same trust level as the rest of this community
 // tool), but it keeps it from being used to inject arbitrary numbers for an
 // unrelated/fabricated Torn id.
+//
+// `slots` is a best-effort live refresh of oc_crimes.status/oc_crime_slots
+// ahead of the next cron pass — deliberately one-way: it will mark a crime
+// Recruiting->Planning or fill a NULL slot, but never un-fill a slot or move
+// a crime backwards, since this is community-submitted data, not the
+// leader-key API pull. A position scraped more than once in the same crime
+// (e.g. two "Muscle" slots) is skipped entirely here — we can't tell which
+// numbered slot is which from the page alone, so it's left for the cron.
 export async function reportCprObservations(request, env, user) {
   try {
-    const { observations } = await request.json();
+    // Rate limit: one report per caller per CPR_REPORT_MIN_INTERVAL_SECONDS,
+    // tracked in the same small key/value table the rotation poll uses for
+    // its own throttle.
+    const nowTs = Math.floor(Date.now() / 1000);
+    const rlKey = `cpr_report_rl_${user.tornUserId}`;
+    const rlRow = await env.DB.prepare(`SELECT value FROM oc_rotation_meta WHERE key = ?`).bind(rlKey).first();
+    if (rlRow && (nowTs - parseInt(rlRow.value, 10)) < CPR_REPORT_MIN_INTERVAL_SECONDS) {
+      return errorResponse('Rate limited — try again shortly', 429);
+    }
+    await env.DB.prepare(
+      `INSERT INTO oc_rotation_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).bind(rlKey, String(nowTs)).run();
+
+    const { observations, slots } = await request.json();
     if (!Array.isArray(observations) || !observations.length) return errorResponse('observations array is required', 400);
     if (observations.length > 150) return errorResponse('Max 150 observations per request', 400);
+    if (Array.isArray(slots) && slots.length > 150) return errorResponse('Max 150 slots per request', 400);
 
     const otherIds = [...new Set(
       observations.filter(o => o.type !== 'self' && o.torn_user_id).map(o => Number(o.torn_user_id)).filter(Boolean)
@@ -569,7 +591,6 @@ export async function reportCprObservations(request, env, user) {
       validOtherIds = new Set(rows.map(r => r.torn_user_id));
     }
 
-    const nowTs = Math.floor(Date.now() / 1000);
     const stmts = [];
     let skipped = 0;
 
@@ -601,12 +622,124 @@ export async function reportCprObservations(request, env, user) {
     const CHUNK = 200;
     for (let i = 0; i < stmts.length; i += CHUNK) await env.DB.batch(stmts.slice(i, i + CHUNK));
 
-    return jsonResponse({ updated: stmts.length, skipped });
+    let slotUpdates = 0;
+    if (Array.isArray(slots) && slots.length) {
+      const byCrime = new Map();
+      for (const s of slots) {
+        const crimeId = Number(s.crime_id);
+        if (!crimeId) continue;
+        (byCrime.get(crimeId) ?? byCrime.set(crimeId, []).get(crimeId)).push(s);
+      }
+
+      const crimeStmts = [];
+      const slotStmts = [];
+      for (const [crimeId, crimeSlots] of byCrime) {
+        // Only ever move a crime forward (Recruiting -> Planning), never back —
+        // "active" on the page is Torn's label for what we store as Planning.
+        if (crimeSlots[0]?.status === 'active') {
+          crimeStmts.push(env.DB.prepare(
+            `UPDATE oc_crimes SET status = 'Planning' WHERE id = ? AND status = 'Recruiting'`
+          ).bind(crimeId));
+        }
+
+        const countsByPosition = {};
+        for (const s of crimeSlots) {
+          const position = typeof s.position === 'string' ? s.position.trim().slice(0, 50) : '';
+          if (position) countsByPosition[position] = (countsByPosition[position] || 0) + 1;
+        }
+
+        for (const s of crimeSlots) {
+          const position = typeof s.position === 'string' ? s.position.trim().slice(0, 50) : '';
+          if (!position || countsByPosition[position] > 1) continue; // ambiguous multi-slot position — leave to the cron
+          if (s.filled && s.torn_user_id) {
+            slotStmts.push(env.DB.prepare(
+              `UPDATE oc_crime_slots SET torn_user_id = ? WHERE crime_id = ? AND position = ? AND torn_user_id IS NULL`
+            ).bind(Number(s.torn_user_id), crimeId, position));
+          }
+        }
+      }
+
+      for (let i = 0; i < crimeStmts.length; i += CHUNK) await env.DB.batch(crimeStmts.slice(i, i + CHUNK));
+      for (let i = 0; i < slotStmts.length; i += CHUNK) await env.DB.batch(slotStmts.slice(i, i + CHUNK));
+      slotUpdates = crimeStmts.length + slotStmts.length;
+    }
+
+    return jsonResponse({ updated: stmts.length, skipped, slot_updates: slotUpdates });
   } catch (e) {
     console.error('reportCprObservations error:', e);
     return errorResponse('Failed to report CPR observations: ' + e.message, 500);
   }
 }
+
+// ── GET /api/oc/my-best-role ───────────────────────────────────────────────
+// Self-only, live: the single best currently-open OC role for the CALLING
+// member right now, scoped to enabled crimes only, never suggesting a role
+// they don't qualify for. Gated to BEST_ROLE_BETA_USER_IDS while this is
+// staged — returns `enabled: false` for everyone else so the userscript
+// knows not to render anything, without needing its own separate allowlist
+// logic to trust.
+export async function getMyBestRole(request, env, user) {
+  try {
+    if (!BEST_ROLE_BETA_USER_IDS.has(user.tornUserId)) return jsonResponse({ enabled: false });
+
+    const { results: configRows } = await env.DB.prepare(`SELECT * FROM oc_rotation_config WHERE enabled = 1`).all();
+    if (!configRows.length) return jsonResponse({ enabled: true, eligible: false, reason: 'no crimes enabled' });
+    const configByName = new Map(configRows.map(r => [r.crime_name, r]));
+    const enabledNames = [...configByName.keys()];
+    const namePlaceholders = enabledNames.map(() => '?').join(',');
+
+    const availability = await getMemberAvailability(env);
+    if (!availability.freeNowIds.has(user.tornUserId)) {
+      return jsonResponse({ enabled: true, eligible: false, reason: 'in an OC' });
+    }
+
+    const { results: vacantSlots } = await env.DB.prepare(`
+      SELECT s.crime_id, s.position, s.position_label, s.position_number, c.name AS crime_name, c.difficulty
+      FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
+      WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL AND c.name IN (${namePlaceholders})
+    `).bind(OCC1_FACTION_ID, ...enabledNames).all();
+    if (!vacantSlots.length) return jsonResponse({ enabled: true, eligible: false, reason: 'no open roles' });
+
+    const { results: cprRows } = await env.DB.prepare(
+      `SELECT crime_name, position, best_pass_rate FROM oc_member_cpr WHERE torn_user_id = ? AND crime_name IN (${namePlaceholders})`
+    ).bind(user.tornUserId, ...enabledNames).all();
+    const cprByKey = new Map(cprRows.map(r => [`${r.crime_name}|${r.position}`, r.best_pass_rate]));
+
+    const { results: weightRows } = await env.DB.prepare(
+      `SELECT crime_name, position, position_number, weight FROM oc_position_weights WHERE crime_name IN (${namePlaceholders})`
+    ).bind(...enabledNames).all();
+    const weightMap = new Map(weightRows.map(w => [`${w.crime_name}|${w.position}|${w.position_number}`, w.weight]));
+
+    const nameToDifficulty = await getCrimeNameDifficultyMap(env);
+    const promotionEligibility = await getPromotionEligibility(env, configByName, nameToDifficulty);
+    const memberPromo = promotionEligibility.get(user.tornUserId);
+
+    let best = null;
+    for (const slot of vacantSlots) {
+      const threshold = configByName.get(slot.crime_name).min_pass_rate;
+      const weight = weightMap.get(`${slot.crime_name}|${slot.position}|${slot.position_number}`) ?? 100;
+      const rate = cprByKey.get(`${slot.crime_name}|${slot.position}`);
+
+      let candidate = null;
+      if (rate != null && rate >= threshold) {
+        candidate = { crime_id: slot.crime_id, crime_name: slot.crime_name, position: slot.position, position_label: slot.position_label, pass_rate: rate, is_trial: false, score: rate * (weight / 100) };
+      } else if (rate == null && memberPromo?.has(slot.crime_name)) {
+        candidate = { crime_id: slot.crime_id, crime_name: slot.crime_name, position: slot.position, position_label: slot.position_label, pass_rate: null, is_trial: true, score: memberPromo.get(slot.crime_name) * (weight / 100) };
+      }
+      if (candidate && (!best || candidate.score > best.score)) best = candidate;
+    }
+
+    if (!best) return jsonResponse({ enabled: true, eligible: false, reason: 'no qualifying role open' });
+    return jsonResponse({ enabled: true, eligible: true, best });
+  } catch (e) {
+    console.error('getMyBestRole error:', e);
+    return errorResponse('Failed to compute best role: ' + e.message, 500);
+  }
+}
+
+// ── GET /api/leadership/oc/roster?faction_id=&crime_name= ────────────────────
+// Active faction members + their best-known CPR per position for this crime —
+// feeds the Custom Team Builder's manual member pickers.
 
 export async function getCrimeRoster(request, env, user) {
   try {
@@ -1031,6 +1164,8 @@ const SOON_FREE_HANDICAP = 0.8; // busy-but-soon-free candidates only win a slot
 const VIABILITY_COVERAGE_THRESHOLD = 0.5; // min fraction of a new crime's total position weight we need a plausible candidate for before starting it
 const OVERQUALIFIED_HANDICAP = 0.5; // a member already eligible for a HIGHER tier is only used on a lower-tier slot if nobody else is available for it
 const MAX_TIER_PUSH_DOWN = 1; // hard cap — never propose a member for a slot more than this many tiers below their proven max
+const CPR_REPORT_MIN_INTERVAL_SECONDS = 10; // userscript rate limit on /api/oc/cpr-observations
+const BEST_ROLE_BETA_USER_IDS = new Set([2741093]); // staged rollout for the in-page "suggested role" box — expand later
 
 // Shared "who's free, who's soon-free, who's excluded" — used by both the
 // matching engine and the roster outlook, so the two always agree.

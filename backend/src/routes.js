@@ -127,6 +127,10 @@ export async function handleRequest(request, env, ctx) {
     if (!user) return errorResponse('No token provided', 401);
     return ocController.reportCprObservations(request, env, user);
   }
+  if (pathname === '/api/oc/my-best-role' && method === 'GET') {
+    if (!user) return errorResponse('No token provided', 401);
+    return ocController.getMyBestRole(request, env, user);
+  }
 
   // Admin-only endpoints
   if (pathname.startsWith('/api/admin/')) {
