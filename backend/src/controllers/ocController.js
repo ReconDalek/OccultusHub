@@ -554,11 +554,15 @@ export async function suggestTeamsBatch(request, env, user) {
 // unrelated/fabricated Torn id.
 //
 // `slots` is a best-effort live refresh of oc_crimes.status/oc_crime_slots
-// ahead of the next cron pass — deliberately one-way: it will mark a crime
-// Recruiting->Planning or fill a NULL slot, but never un-fill a slot or move
-// a crime backwards, since this is community-submitted data, not the
-// leader-key API pull. A position scraped more than once in the same crime
-// (e.g. two "Muscle" slots) is skipped entirely here — we can't tell which
+// ahead of the next cron pass. Crime status only ever moves forward
+// (Recruiting -> Planning, never backwards) since that's a one-time Torn
+// transition. Slot fill state is bidirectional — a vacant reading clears an
+// existing fill just as readily as a filled reading sets one — because the
+// viewer's own live page is equally trustworthy either way, and a member who
+// joins then leaves a Recruiting-phase role (allowed right up until
+// Planning) would otherwise stay "stuck" filled until the cron happens to
+// revisit that exact crime. A position scraped more than once in the same
+// crime (e.g. two "Muscle" slots) is skipped entirely — we can't tell which
 // numbered slot is which from the page alone, so it's left for the cron.
 export async function reportCprObservations(request, env, user) {
   try {
@@ -655,6 +659,17 @@ export async function reportCprObservations(request, env, user) {
             slotStmts.push(env.DB.prepare(
               `UPDATE oc_crime_slots SET torn_user_id = ? WHERE crime_id = ? AND position = ? AND torn_user_id IS NULL`
             ).bind(Number(s.torn_user_id), crimeId, position));
+          } else if (!s.filled) {
+            // The viewer's own live page is just as trustworthy showing vacant
+            // as it is showing filled — without this, a member who joins and
+            // then leaves a Recruiting-phase role (allowed in Torn right up
+            // until Planning) stays "stuck" filled in our DB until the next
+            // cron pass happens to revisit this exact crime, which can be a
+            // while if it's scrolled past the scheduler's 1-page live window.
+            slotStmts.push(env.DB.prepare(
+              `UPDATE oc_crime_slots SET torn_user_id = NULL, joined_at = NULL, progress = NULL
+               WHERE crime_id = ? AND position = ? AND torn_user_id IS NOT NULL`
+            ).bind(crimeId, position));
           }
         }
       }
