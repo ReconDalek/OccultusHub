@@ -1181,6 +1181,7 @@ const SOON_FREE_HANDICAP = 0.8; // busy-but-soon-free candidates only win a slot
 const VIABILITY_COVERAGE_THRESHOLD = 0.5; // min fraction of a new crime's total position weight we need a plausible candidate for before starting it
 const OVERQUALIFIED_HANDICAP = 0.5; // a member already eligible for a HIGHER tier is only used on a lower-tier slot if nobody else is available for it
 const MAX_TIER_PUSH_DOWN = 1; // hard cap — never propose a member for a slot more than this many tiers below their proven max
+const STALE_SUGGESTION_HOURS = 12; // a pending suggestion nobody acted on this long stops blocking its crime — matches the "stuck 12h+" stat
 const CPR_REPORT_MIN_INTERVAL_SECONDS = 10; // userscript rate limit on /api/oc/cpr-observations
 const BEST_ROLE_BETA_USER_IDS = new Set([2741093]); // staged rollout for the in-page "suggested role" box — expand later
 
@@ -1692,10 +1693,14 @@ async function computeRotationSuggestions(env) {
 // slot in the same crime / not at all), did someone else fill it first, or
 // did the crime move past Recruiting with the slot still empty.
 async function resolveRotationSuggestions(env) {
+  // strftime gives Unix seconds straight from SQLite — avoids any ambiguity
+  // parsing its "YYYY-MM-DD HH:MM:SS" format as a JS Date (engines disagree
+  // on whether that's local time or UTC).
   const { results: pending } = await env.DB.prepare(
-    `SELECT * FROM oc_rotation_suggestions WHERE status = 'pending'`
+    `SELECT *, strftime('%s', suggested_at) AS suggested_at_ts FROM oc_rotation_suggestions WHERE status = 'pending'`
   ).all();
   if (!pending.length) return { resolved: 0 };
+  const nowTs = Math.floor(Date.now() / 1000);
 
   let resolved = 0;
   for (const sug of pending) {
@@ -1720,8 +1725,19 @@ async function resolveRotationSuggestions(env) {
         status = elsewhere ? 'joined_wrong_position' : 'joined_wrong_member';
         actualId = elsewhere ? sug.torn_user_id : slot.torn_user_id;
       }
-    } else if (crime.status !== 'Recruiting') {
+    } else if (crime.status !== 'Recruiting' && crime.status !== 'Planning') {
       status = 'expired_unfilled';
+    } else if (nowTs - sug.suggested_at_ts >= STALE_SUGGESTION_HOURS * 60 * 60) {
+      // Found via a real stuck case: a suggestion for a still-open crime
+      // that nobody ever acted on was staying 'pending' forever (the crime
+      // never changes status just because we're ignoring it), which then
+      // blocked that ENTIRE crime from getting a different suggestion for
+      // ANY slot — a permanent deadlock the moment one pick goes ignored.
+      // Expiring it after STALE_SUGGESTION_HOURS frees the crime to try a
+      // different member/slot, while still leaving the original call
+      // correct ("no member waiting on a viable position for over 12h"
+      // read as "stop waiting on them, try someone else").
+      status = 'stale_unfilled';
     }
 
     if (status) {
