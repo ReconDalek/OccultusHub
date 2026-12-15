@@ -723,18 +723,16 @@ export async function getMyBestRole(request, env, user) {
     const won = result.assignments.find(a => a.torn_user_id === user.tornUserId);
     if (!won) return jsonResponse({ enabled: true, eligible: false, reason: 'not the best fit for any open role right now' });
 
-    // Only true when this crime is still Recruiting AND already has a
-    // filled slot — by construction, the stagger gate already guarantees
-    // that filled slot is within STAGGER_REMAINING_HOURS of done, or this
-    // crime wouldn't have been in scope at all. A brand-new (0-filled)
-    // crime or a Planning-phase pick has no "previous role" to reference.
-    let previousRoleNearDone = false;
-    if (won.slot.status === 'Recruiting') {
-      const filledRow = await env.DB.prepare(
-        `SELECT 1 FROM oc_crime_slots WHERE crime_id = ? AND torn_user_id IS NOT NULL LIMIT 1`
-      ).bind(won.slot.crime_id).first();
-      previousRoleNearDone = !!filledRow;
-    }
+    // True whenever this crime already has a filled slot (Recruiting or
+    // Planning, the queue gate above applies to both) — by construction,
+    // passing that gate already guarantees no one's stuck waiting at 0%
+    // and the active role is within STAGGER_REMAINING_HOURS of done, or
+    // this crime wouldn't have been in scope at all. A brand-new (0-filled)
+    // crime has no "previous role" to reference.
+    const filledRow = await env.DB.prepare(
+      `SELECT 1 FROM oc_crime_slots WHERE crime_id = ? AND torn_user_id IS NOT NULL LIMIT 1`
+    ).bind(won.slot.crime_id).first();
+    const previousRoleNearDone = !!filledRow;
 
     return jsonResponse({
       enabled: true,
@@ -1177,7 +1175,7 @@ const OCC1_FACTION_ID = 33097; // "could be adapted for the other shells later" 
 const ROTATION_POLL_INTERVAL_MIN = 45; // within the requested 30-60 min window
 const DEFAULT_PROMOTION_THRESHOLD = 85; // editable per-crime "promotion" bar, distinct from the ordinary suggestion threshold
 const ROLE_PROGRESS_DURATION_HOURS = 24; // confirmed duration for the lvl7/lvl8 crimes currently in scope — revisit if a tested crime's roles run a different length
-const STAGGER_REMAINING_HOURS = 12; // don't open a crime's next slot until its current slot(s) are within this many hours of finishing
+const STAGGER_REMAINING_HOURS = 24; // don't open a crime's next slot until its currently-active role is within this many hours of finishing
 const FORWARD_BOOK_REMAINING_HOURS = 24; // a busy member can still be suggested elsewhere if their current slot finishes within this window
 const SOON_FREE_HANDICAP = 0.8; // busy-but-soon-free candidates only win a slot over a free candidate if they're this much better (not just equal)
 const VIABILITY_COVERAGE_THRESHOLD = 0.5; // min fraction of a new crime's total position weight we need a plausible candidate for before starting it
@@ -1549,29 +1547,44 @@ async function computeOptimalAssignments(env) {
   const crimesWithPendingSuggestion = new Set(pendingCrimes.map(r => r.crime_id));
   for (const id of crimesWithPendingSuggestion) allowedCrimeIds.delete(id);
 
-  // Stagger gate: don't open a crime's NEXT slot until every slot it already
-  // has filled is within STAGGER_REMAINING_HOURS of finishing — keeps at most
-  // one slot "fresh" at a time per crime instead of flooding it with joins.
-  const { results: filledSlotProgress } = await env.DB.prepare(`
+  // Queue gate — applies to BOTH Recruiting and Planning, confirmed against
+  // real production data: Torn only progresses ONE role per crime at a
+  // time. A member who joins early but whose turn hasn't come sits at
+  // exactly 0% until the currently-active role finishes (verified on a
+  // live Planning-phase crime: 3 joined, one at 41%, two stuck at 0%
+  // waiting). Suggesting another vacant slot while that backlog exists
+  // would just add a second idle waiter — the exact thing this feature
+  // exists to prevent. Passes only when there's no filled-but-waiting (0%)
+  // slot alongside another filled one, AND whichever role IS actively
+  // progressing has <= STAGGER_REMAINING_HOURS left.
+  const { results: allFilledSlots } = await env.DB.prepare(`
     SELECT s.crime_id, s.progress
     FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
-    WHERE c.faction_id = ? AND c.status = 'Recruiting' AND c.name IN (${namePlaceholders}) AND s.torn_user_id IS NOT NULL
+    WHERE c.faction_id = ? AND c.status IN ('Recruiting', 'Planning') AND c.name IN (${namePlaceholders})
+      AND s.torn_user_id IS NOT NULL
   `).bind(OCC1_FACTION_ID, ...enabledNames).all();
-  const notReadyCrimeIds = new Set(
-    filledSlotProgress.filter(s => remainingHoursForProgress(s.progress) > STAGGER_REMAINING_HOURS).map(s => s.crime_id)
-  );
-  for (const id of notReadyCrimeIds) allowedCrimeIds.delete(id);
+  const filledByCrime = new Map();
+  for (const row of allFilledSlots) (filledByCrime.get(row.crime_id) ?? filledByCrime.set(row.crime_id, []).get(row.crime_id)).push(row);
 
-  // Planning-phase vacant slots bypass the ongoing+1 cap, viability check and
-  // stagger gate entirely — those all exist to pace responsibly opening NEW
-  // crimes, which doesn't apply here: the crime already exists, is already
-  // running on Torn's own timeline, and filling what's left of it is
-  // unconditionally useful. Only the one-suggestion-per-crime rule still
-  // applies, same as Recruiting.
-  const inScopeSlots = vacantSlots.filter(s =>
-    s.status === 'Planning' ? !crimesWithPendingSuggestion.has(s.crime_id) : allowedCrimeIds.has(s.crime_id)
-  );
-  if (!inScopeSlots.length) return { note: 'no crime is currently due its next slot (cap, pending suggestion, stagger, or viability gate)' };
+  function queueGatePasses(crimeId) {
+    const filled = filledByCrime.get(crimeId);
+    if (!filled || !filled.length) return true; // nothing filled yet — no queue, nothing to wait on
+    const hasBacklog = filled.length > 1 && filled.some(s => (s.progress ?? 0) === 0);
+    if (hasBacklog) return false;
+    const active = filled.find(s => (s.progress ?? 0) > 0) ?? filled[0]; // sole filled slot is the active one by elimination
+    return remainingHoursForProgress(active.progress) <= STAGGER_REMAINING_HOURS;
+  }
+
+  // Planning-phase vacant slots bypass the ongoing+1 cap and viability check
+  // — those exist to pace responsibly opening NEW crimes, which doesn't
+  // apply here: the crime already exists and is already running on Torn's
+  // own timeline. The queue gate above and the one-suggestion-per-crime
+  // rule still apply to both phases equally.
+  const inScopeSlots = vacantSlots.filter(s => {
+    const baseAllowed = s.status === 'Planning' ? !crimesWithPendingSuggestion.has(s.crime_id) : allowedCrimeIds.has(s.crime_id);
+    return baseAllowed && queueGatePasses(s.crime_id);
+  });
+  if (!inScopeSlots.length) return { note: 'no crime is currently due its next slot (cap, pending suggestion, queue, or viability gate)' };
 
   // Direct candidate pairs (member already has CPR for this exact crime+position).
   const pairs = [];
@@ -1826,29 +1839,25 @@ export async function getRotationSuggestions(request, env, user) {
       for (const row of rows) usernames[row.torn_user_id] = row.username;
     }
 
-    // Per-crime "N/total" progress badge. `progress` only means anything
-    // during Recruiting (see getMemberAvailability) — once a crime leaves
-    // Recruiting, Torn requires every slot to already be filled, so a
-    // Planning+ crime is always fully "done" regardless of its stale
-    // per-slot progress value. Using the Recruiting-only formula on a
-    // Planning crime was undercounting (e.g. showing "3/4" on a crime that
-    // was actually fully filled), which read as a stuck open slot that
-    // didn't exist.
+    // Per-crime "N/total" badge — simple filled vs vacant count. `progress`
+    // is NOT a reliable "nearly done" signal to build partial credit on:
+    // Torn only progresses ONE role per crime at a time, so every OTHER
+    // filled slot sits at exactly 0% while queued, not because it just
+    // started (confirmed on real production data). A Planning crime also
+    // does NOT require every slot filled — leftover slots stay vacant and
+    // joinable through the whole countdown. Plain "filled/total" is the
+    // only honest count here.
     const crimeIds = [...new Set([...pending, ...recent].map(r => r.crime_id))];
     const progressByCrime = {};
     if (crimeIds.length) {
       const slotRows = await fetchInChunks(env, ph =>
-        `SELECT s.crime_id, c.status, s.torn_user_id, s.progress FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id WHERE s.crime_id IN (${ph})`, crimeIds
+        `SELECT crime_id, torn_user_id FROM oc_crime_slots WHERE crime_id IN (${ph})`, crimeIds
       );
       const byCrime = new Map();
       for (const row of slotRows) (byCrime.get(row.crime_id) ?? byCrime.set(row.crime_id, []).get(row.crime_id)).push(row);
       for (const [crimeId, slots] of byCrime) {
         const total = slots.length;
-        const done = slots.filter(s => {
-          if (s.torn_user_id == null) return false;
-          if (s.status !== 'Recruiting') return true; // Planning+ requires every slot filled already
-          return s.progress >= 100 || remainingHoursForProgress(s.progress) <= STAGGER_REMAINING_HOURS;
-        }).length;
+        const done = slots.filter(s => s.torn_user_id != null).length;
         progressByCrime[crimeId] = { done, total };
       }
     }
@@ -1932,7 +1941,7 @@ export async function getRotationStats(request, env, user) {
       const ph = names.map(() => '?').join(',');
       const row = await env.DB.prepare(
         `SELECT COUNT(DISTINCT c.id) AS n FROM oc_crimes c
-         WHERE c.faction_id = ? AND c.status = 'Recruiting' AND c.name IN (${ph})
+         WHERE c.faction_id = ? AND c.status IN ('Recruiting', 'Planning') AND c.name IN (${ph})
            AND EXISTS (SELECT 1 FROM oc_crime_slots s WHERE s.crime_id = c.id AND s.torn_user_id IS NULL)
            AND NOT EXISTS (SELECT 1 FROM oc_crime_slots s WHERE s.crime_id = c.id AND s.torn_user_id IS NOT NULL AND s.progress < 100)`
       ).bind(factionId, ...names).first();
