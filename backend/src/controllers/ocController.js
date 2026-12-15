@@ -687,65 +687,54 @@ export async function reportCprObservations(request, env, user) {
 }
 
 // ── GET /api/oc/my-best-role ───────────────────────────────────────────────
-// Self-only, live: the single best currently-open OC role for the CALLING
-// member right now, scoped to enabled crimes only, never suggesting a role
-// they don't qualify for. Gated to BEST_ROLE_BETA_USER_IDS while this is
-// staged — returns `enabled: false` for everyone else so the userscript
-// knows not to render anything, without needing its own separate allowlist
-// logic to trust.
+// Self-only, live: whatever role the SAME global matching pass that drives
+// leadership's Suggestions tab would actually assign to the CALLING member
+// right now — not an independent "best score for me alone" calculation.
+//
+// Those are different questions. A role's weight reflects how much ITS OWN
+// success matters to that crime, not a personal claim — scoring purely on
+// "my best weight x my rate" could point someone at a high-weight role just
+// because it's high-weight, even when a different, better-suited member
+// should have it, or when this member would contribute more picking a
+// different crime entirely. The global pass already resolves this
+// correctly: all (slot, candidate) pairs across every enabled crime are
+// sorted by score together, so a member's single HIGHEST-scoring pairing
+// anywhere wins first — reserving them for wherever they're actually most
+// valuable before anyone gets a second-best pairing. This endpoint just
+// reports whether the calling member won one of those pairings, so a
+// personal suggestion (and the Quick Join button it drives) never
+// contradicts the real plan.
+//
+// Gated to BEST_ROLE_BETA_USER_IDS while this is staged — returns
+// `enabled: false` for everyone else so the userscript knows not to render
+// anything, without needing its own separate allowlist logic to trust.
 export async function getMyBestRole(request, env, user) {
   try {
     if (!BEST_ROLE_BETA_USER_IDS.has(user.tornUserId)) return jsonResponse({ enabled: false });
-
-    const { results: configRows } = await env.DB.prepare(`SELECT * FROM oc_rotation_config WHERE enabled = 1`).all();
-    if (!configRows.length) return jsonResponse({ enabled: true, eligible: false, reason: 'no crimes enabled' });
-    const configByName = new Map(configRows.map(r => [r.crime_name, r]));
-    const enabledNames = [...configByName.keys()];
-    const namePlaceholders = enabledNames.map(() => '?').join(',');
 
     const availability = await getMemberAvailability(env);
     if (!availability.freeNowIds.has(user.tornUserId)) {
       return jsonResponse({ enabled: true, eligible: false, reason: 'in an OC' });
     }
 
-    const { results: vacantSlots } = await env.DB.prepare(`
-      SELECT s.crime_id, s.position, s.position_label, s.position_number, c.name AS crime_name, c.difficulty
-      FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
-      WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL AND c.name IN (${namePlaceholders})
-    `).bind(OCC1_FACTION_ID, ...enabledNames).all();
-    if (!vacantSlots.length) return jsonResponse({ enabled: true, eligible: false, reason: 'no open roles' });
+    const result = await computeOptimalAssignments(env);
+    if (result.note) return jsonResponse({ enabled: true, eligible: false, reason: result.note });
 
-    const { results: cprRows } = await env.DB.prepare(
-      `SELECT crime_name, position, best_pass_rate FROM oc_member_cpr WHERE torn_user_id = ? AND crime_name IN (${namePlaceholders})`
-    ).bind(user.tornUserId, ...enabledNames).all();
-    const cprByKey = new Map(cprRows.map(r => [`${r.crime_name}|${r.position}`, r.best_pass_rate]));
+    const won = result.assignments.find(a => a.torn_user_id === user.tornUserId);
+    if (!won) return jsonResponse({ enabled: true, eligible: false, reason: 'not the best fit for any open role right now' });
 
-    const { results: weightRows } = await env.DB.prepare(
-      `SELECT crime_name, position, position_number, weight FROM oc_position_weights WHERE crime_name IN (${namePlaceholders})`
-    ).bind(...enabledNames).all();
-    const weightMap = new Map(weightRows.map(w => [`${w.crime_name}|${w.position}|${w.position_number}`, w.weight]));
-
-    const nameToDifficulty = await getCrimeNameDifficultyMap(env);
-    const promotionEligibility = await getPromotionEligibility(env, configByName, nameToDifficulty);
-    const memberPromo = promotionEligibility.get(user.tornUserId);
-
-    let best = null;
-    for (const slot of vacantSlots) {
-      const threshold = configByName.get(slot.crime_name).min_pass_rate;
-      const weight = weightMap.get(`${slot.crime_name}|${slot.position}|${slot.position_number}`) ?? 100;
-      const rate = cprByKey.get(`${slot.crime_name}|${slot.position}`);
-
-      let candidate = null;
-      if (rate != null && rate >= threshold) {
-        candidate = { crime_id: slot.crime_id, crime_name: slot.crime_name, position: slot.position, position_label: slot.position_label, pass_rate: rate, is_trial: false, score: rate * (weight / 100) };
-      } else if (rate == null && memberPromo?.has(slot.crime_name)) {
-        candidate = { crime_id: slot.crime_id, crime_name: slot.crime_name, position: slot.position, position_label: slot.position_label, pass_rate: null, is_trial: true, score: memberPromo.get(slot.crime_name) * (weight / 100) };
-      }
-      if (candidate && (!best || candidate.score > best.score)) best = candidate;
-    }
-
-    if (!best) return jsonResponse({ enabled: true, eligible: false, reason: 'no qualifying role open' });
-    return jsonResponse({ enabled: true, eligible: true, best });
+    return jsonResponse({
+      enabled: true,
+      eligible: true,
+      best: {
+        crime_id: won.slot.crime_id,
+        crime_name: won.slot.crime_name,
+        position: won.slot.position,
+        position_label: won.slot.position_label,
+        pass_rate: won.pass_rate_used,
+        is_trial: won.is_trial,
+      },
+    });
   } catch (e) {
     console.error('getMyBestRole error:', e);
     return errorResponse('Failed to compute best role: ' + e.message, 500);
@@ -1392,12 +1381,20 @@ async function getPromotionEligibility(env, configByName, nameToDifficulty) {
 }
 
 // The core matching pass: for every vacant slot in an enabled, in-scope
-// crime, find the best available member and write a suggestion. Runs as a
-// continuous "best member for best vacant slot" greedy assignment across ALL
-// open slots at once — there's deliberately no fixed per-slot fill order.
-async function computeRotationSuggestions(env) {
+// crime, find the best available member. Runs as a continuous "best member
+// for best vacant slot" greedy assignment across ALL open slots at once —
+// sorted by score descending, so a member's single HIGHEST-scoring pairing
+// across every crime wins first, correctly reserving them for wherever
+// they're most valuable faction-wide before anyone gets a second-best
+// pairing — there's deliberately no fixed per-slot fill order.
+//
+// Shared by computeRotationSuggestions (writes the result to
+// oc_rotation_suggestions for leadership) AND getMyBestRole (looks up
+// whether the calling member won an assignment here) — both need to agree
+// on the SAME global-optimal answer, not two independently-computed ones.
+async function computeOptimalAssignments(env) {
   const { results: configRows } = await env.DB.prepare(`SELECT * FROM oc_rotation_config WHERE enabled = 1`).all();
-  if (!configRows.length) return { created: 0, note: 'no crimes enabled in rotation config' };
+  if (!configRows.length) return { note: 'no crimes enabled in rotation config' };
 
   const configByName = new Map(configRows.map(r => [r.crime_name, r]));
   const enabledNames = [...configByName.keys()];
@@ -1411,14 +1408,14 @@ async function computeRotationSuggestions(env) {
     WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL
       AND c.name IN (${namePlaceholders})
   `).bind(OCC1_FACTION_ID, ...enabledNames).all();
-  if (!vacantSlots.length) return { created: 0, note: 'no vacant slots in enabled crimes' };
+  if (!vacantSlots.length) return { note: 'no vacant slots in enabled crimes' };
 
   // Member availability, CPR, weights and promotion eligibility — gathered
   // up front so the "should we even start a new crime" viability check below
   // can use the exact same candidate pools as the matching pass further down.
   const availability = await getMemberAvailability(env);
   const { availableIds, soonFreeIds } = availability;
-  if (!availableIds.size) return { created: 0, note: 'no available (non-busy, active) members' };
+  if (!availableIds.size) return { note: 'no available (non-busy, active) members' };
   const scoreMultiplier = uid => soonFreeIds.has(uid) ? SOON_FREE_HANDICAP : 1;
 
   const { results: cprRows } = await env.DB.prepare(
@@ -1544,7 +1541,7 @@ async function computeRotationSuggestions(env) {
   for (const id of notReadyCrimeIds) allowedCrimeIds.delete(id);
 
   const inScopeSlots = vacantSlots.filter(s => allowedCrimeIds.has(s.crime_id));
-  if (!inScopeSlots.length) return { created: 0, note: 'no crime is currently due its next slot (cap, pending suggestion, stagger, or viability gate)' };
+  if (!inScopeSlots.length) return { note: 'no crime is currently due its next slot (cap, pending suggestion, stagger, or viability gate)' };
 
   // Direct candidate pairs (member already has CPR for this exact crime+position).
   const pairs = [];
@@ -1608,6 +1605,16 @@ async function computeRotationSuggestions(env) {
       assignments.push({ slot, torn_user_id: pick.torn_user_id, score: pick.score, pass_rate_used: null, is_trial: true });
     }
   }
+
+  return { assignments, inScopeSlots, configByName };
+}
+
+// Runs the shared matcher and writes its result to oc_rotation_suggestions
+// for leadership's Suggestions tab.
+async function computeRotationSuggestions(env) {
+  const result = await computeOptimalAssignments(env);
+  if (result.note) return { created: 0, note: result.note };
+  const { assignments, inScopeSlots, configByName } = result;
 
   let created = 0;
   for (const a of assignments) {
