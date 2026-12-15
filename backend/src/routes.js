@@ -120,6 +120,14 @@ export async function handleRequest(request, env, ctx) {
     return authController.logout(request, env, user);
   }
 
+  // Any authenticated member (not leadership-gated) — the userscript reports
+  // CPR observations it reads off the live Torn crimes tab, for whichever
+  // member happens to be browsing it.
+  if (pathname === '/api/oc/cpr-observations' && method === 'POST') {
+    if (!user) return errorResponse('No token provided', 401);
+    return ocController.reportCprObservations(request, env, user);
+  }
+
   // Admin-only endpoints
   if (pathname.startsWith('/api/admin/')) {
     if (!user) return errorResponse('No token provided', 401);

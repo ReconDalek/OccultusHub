@@ -534,6 +534,80 @@ export async function suggestTeamsBatch(request, env, user) {
 // ── GET /api/leadership/oc/roster?faction_id=&crime_name= ────────────────────
 // Active faction members + their best-known CPR per position for this crime —
 // feeds the Custom Team Builder's manual member pickers.
+// ── POST /api/oc/cpr-observations ─────────────────────────────────────────
+// The userscript reads live checkpoint-pass-rate numbers straight off the
+// Torn crimes tab: a vacant slot shows the VIEWING member's own predicted
+// chance, a filled slot shows the chance of whoever actually joined it. Open
+// to any authenticated member (not leadership-gated) since the whole point
+// is passive collection from everyone who happens to browse that tab — it
+// catches a member's rate rising over time even if they haven't joined that
+// crime in a while, and fills in crimes/positions nobody here has ever run.
+//
+// Body: { observations: [{ type: 'self' | 'other', torn_user_id?, crime_name, position, pass_rate }, ...] }
+// `type: 'self'` is always attributed to the AUTHENTICATED caller's own
+// torn_user_id — the client-sent torn_user_id (if any) is ignored for that
+// case, so a member can never submit a self-observation as someone else.
+// `type: 'other'` must name a torn_user_id that's a currently active member
+// of one of our factions, or it's dropped — this is still just
+// member-submitted data (same trust level as the rest of this community
+// tool), but it keeps it from being used to inject arbitrary numbers for an
+// unrelated/fabricated Torn id.
+export async function reportCprObservations(request, env, user) {
+  try {
+    const { observations } = await request.json();
+    if (!Array.isArray(observations) || !observations.length) return errorResponse('observations array is required', 400);
+    if (observations.length > 150) return errorResponse('Max 150 observations per request', 400);
+
+    const otherIds = [...new Set(
+      observations.filter(o => o.type !== 'self' && o.torn_user_id).map(o => Number(o.torn_user_id)).filter(Boolean)
+    )];
+    let validOtherIds = new Set();
+    if (otherIds.length) {
+      const rows = await fetchInChunks(env, ph =>
+        `SELECT torn_user_id FROM faction_members WHERE is_active = 1 AND torn_user_id IN (${ph})`, otherIds
+      );
+      validOtherIds = new Set(rows.map(r => r.torn_user_id));
+    }
+
+    const nowTs = Math.floor(Date.now() / 1000);
+    const stmts = [];
+    let skipped = 0;
+
+    for (const o of observations) {
+      const crimeName = typeof o.crime_name === 'string' ? o.crime_name.trim().slice(0, 100) : '';
+      const position = typeof o.position === 'string' ? o.position.trim().slice(0, 50) : '';
+      const rate = Number(o.pass_rate);
+      if (!crimeName || !position || !Number.isFinite(rate) || rate < 0 || rate > 100) { skipped++; continue; }
+
+      let tornUserId;
+      if (o.type === 'self') {
+        tornUserId = user.tornUserId;
+      } else {
+        tornUserId = Number(o.torn_user_id);
+        if (!tornUserId || !validOtherIds.has(tornUserId)) { skipped++; continue; }
+      }
+      if (!tornUserId) { skipped++; continue; }
+
+      stmts.push(env.DB.prepare(
+        `INSERT INTO oc_member_cpr (torn_user_id, crime_name, position, best_pass_rate, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(torn_user_id, crime_name, position) DO UPDATE SET
+           best_pass_rate = MAX(best_pass_rate, excluded.best_pass_rate),
+           last_seen_at = excluded.last_seen_at,
+           updated_at = CURRENT_TIMESTAMP`
+      ).bind(tornUserId, crimeName, position, Math.round(rate), nowTs));
+    }
+
+    const CHUNK = 200;
+    for (let i = 0; i < stmts.length; i += CHUNK) await env.DB.batch(stmts.slice(i, i + CHUNK));
+
+    return jsonResponse({ updated: stmts.length, skipped });
+  } catch (e) {
+    console.error('reportCprObservations error:', e);
+    return errorResponse('Failed to report CPR observations: ' + e.message, 500);
+  }
+}
+
 export async function getCrimeRoster(request, env, user) {
   try {
     const url = new URL(request.url);
