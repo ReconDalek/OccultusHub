@@ -1400,12 +1400,19 @@ async function computeOptimalAssignments(env) {
   const enabledNames = [...configByName.keys()];
   const namePlaceholders = enabledNames.map(() => '?').join(',');
 
-  // Vacant slots across all enabled, currently-Recruiting crimes for OCC1.
+  // Vacant slots across all enabled crimes for OCC1 — Recruiting AND
+  // Planning. Confirmed against real production data: Torn forces a crime
+  // out of Recruiting into Planning once its recruiting window times out,
+  // REGARDLESS of how many slots actually filled — leftover slots stay
+  // vacant and still show a live "Join" button through the whole Planning
+  // countdown. Treating Planning as "nothing left to offer" was silently
+  // ignoring a large share of real, currently-joinable openings (one
+  // production crime had all 5 slots still vacant in Planning).
   const { results: vacantSlots } = await env.DB.prepare(`
     SELECT s.crime_id, s.position, s.position_id, s.position_label, s.position_number,
-           c.name AS crime_name, c.difficulty
+           c.name AS crime_name, c.difficulty, c.status
     FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
-    WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL
+    WHERE c.faction_id = ? AND c.status IN ('Recruiting', 'Planning') AND s.torn_user_id IS NULL
       AND c.name IN (${namePlaceholders})
   `).bind(OCC1_FACTION_ID, ...enabledNames).all();
   if (!vacantSlots.length) return { note: 'no vacant slots in enabled crimes' };
@@ -1540,7 +1547,15 @@ async function computeOptimalAssignments(env) {
   );
   for (const id of notReadyCrimeIds) allowedCrimeIds.delete(id);
 
-  const inScopeSlots = vacantSlots.filter(s => allowedCrimeIds.has(s.crime_id));
+  // Planning-phase vacant slots bypass the ongoing+1 cap, viability check and
+  // stagger gate entirely — those all exist to pace responsibly opening NEW
+  // crimes, which doesn't apply here: the crime already exists, is already
+  // running on Torn's own timeline, and filling what's left of it is
+  // unconditionally useful. Only the one-suggestion-per-crime rule still
+  // applies, same as Recruiting.
+  const inScopeSlots = vacantSlots.filter(s =>
+    s.status === 'Planning' ? !crimesWithPendingSuggestion.has(s.crime_id) : allowedCrimeIds.has(s.crime_id)
+  );
   if (!inScopeSlots.length) return { note: 'no crime is currently due its next slot (cap, pending suggestion, stagger, or viability gate)' };
 
   // Direct candidate pairs (member already has CPR for this exact crime+position).
@@ -1823,11 +1838,14 @@ export async function getRotationSuggestions(request, env, user) {
       }
     }
 
-    // Every currently-vacant slot in an enabled, Recruiting crime, in full —
-    // not just the one slot the throttled matching pass is "allowed" to
-    // suggest this cycle. This is the plain "what's actually open right
-    // now" picture leadership asked for, independent of the one-at-a-time/
-    // stagger/viability gates that govern what gets a suggestion.
+    // Every currently-vacant slot in an enabled crime, in full — Recruiting
+    // AND Planning (Torn still shows a live "Join" button on a leftover
+    // vacant slot all through a Planning crime's countdown; it does NOT
+    // require a full crew to leave Recruiting). Not just the one slot the
+    // throttled matching pass is "allowed" to suggest this cycle — this is
+    // the plain "what's actually open right now" picture leadership asked
+    // for, independent of the one-at-a-time/stagger/viability gates that
+    // govern what gets a suggestion (those only ever apply to Recruiting).
     const { results: configRows } = await env.DB.prepare(`SELECT crime_name FROM oc_rotation_config WHERE enabled = 1`).all();
     let openSlots = [];
     if (configRows.length) {
@@ -1836,7 +1854,7 @@ export async function getRotationSuggestions(request, env, user) {
       const { results } = await env.DB.prepare(
         `SELECT s.crime_id, c.name AS crime_name, c.difficulty, s.position, s.position_label
          FROM oc_crime_slots s JOIN oc_crimes c ON c.id = s.crime_id
-         WHERE c.faction_id = ? AND c.status = 'Recruiting' AND s.torn_user_id IS NULL AND c.name IN (${ph})
+         WHERE c.faction_id = ? AND c.status IN ('Recruiting', 'Planning') AND s.torn_user_id IS NULL AND c.name IN (${ph})
          ORDER BY c.id ASC, s.position_number ASC`
       ).bind(factionId, ...names).all();
       openSlots = results;
