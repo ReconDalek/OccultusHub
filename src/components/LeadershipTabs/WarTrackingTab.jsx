@@ -1330,7 +1330,10 @@ function VerifyDataTab({ warId, war, oldSummary, onApplied }) {
                   {STAT_ROWS.map(([label, key, lowerIsBetter]) => {
                     const oldVal = oldSummary?.[key] ?? '—'
                     const newVal = result.totals?.[key] ?? 0
-                    const diff   = typeof oldVal === 'number' ? newVal - oldVal : null
+                    // A missing/untracked old value (e.g. a stat that didn't exist until
+                    // this war) is treated as 0 for the diff, same as any other increase
+                    // from nothing — it still displays as "—" in the Current column above.
+                    const diff   = newVal - (typeof oldVal === 'number' ? oldVal : 0)
                     const diffColor = diff === null ? "var(--text-faint)" : diff === 0 ? "var(--text-faint)" : (lowerIsBetter ? (diff < 0 ? '#4ade80' : '#f87171') : (diff > 0 ? '#4ade80' : '#f87171'))
                     const isDecimal = key.includes('respect')
                     const fmtV = (v) => typeof v === 'number' ? fmt(v, isDecimal ? 2 : 0) : v
