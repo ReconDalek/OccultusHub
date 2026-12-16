@@ -124,6 +124,7 @@ const MEMBER_STATS_COLUMNS = [
   { key: 'war_hits',        label: 'War Hits'    },
   { key: 'war_losses',      label: 'Losses'      },
   { key: 'war_interrupted', label: 'Interrupted' },
+  { key: 'unranked_hits',   label: 'Unranked'    },
   { key: 'gained',          label: 'Gained'      },
   { key: 'bonus',           label: 'Bonus'       },
   { key: 'respectLost',     label: 'Lost'        },
@@ -252,6 +253,8 @@ function MemberStatsTable({ attackerStats, defendStats }) {
                 <td style={{ ...td, color: r.war_hits > 0 ? '#22c55e' : "var(--text-muted)" }}>{fmt(r.war_hits)}</td>
                 <td style={{ ...td, color: r.war_losses > 0 ? '#ef4444' : "var(--text-muted)" }}>{fmt(r.war_losses)}</td>
                 <td style={{ ...td, color: r.war_interrupted > 0 ? '#f97316' : "var(--text-muted)" }}>{fmt(r.war_interrupted)}</td>
+                <td title={r.unranked_respect ? `${fmt(r.unranked_respect, 2)} respect from these, not counted toward war respect` : undefined}
+                  style={{ ...td, color: (r.unranked_hits || 0) > 0 ? '#facc15' : "var(--text-muted)" }}>{fmt(r.unranked_hits || 0)}</td>
                 <td style={{ ...td, color: '#22c55e' }}>{fmt(r.gained, 2)}</td>
                 <td style={{ ...td, color: r.bonus > 0 ? '#f59e0b' : "var(--text-muted)" }}>{fmt(r.bonus, 2)}</td>
                 <td style={{ ...td, color: r.respectLost > 0 ? '#ef4444' : "var(--text-muted)" }}>{fmt(r.respectLost, 2)}</td>
@@ -402,13 +405,13 @@ function formatMoneyDisplay(raw) {
 }
 
 const hasWarActivity = (r) =>
-  (r.war_hits || 0) + (r.outside_attacks || 0) + (r.assists || 0) + (r.friendly_hits || 0) + (parseFloat(r.war_respect_gained) || 0) > 0
+  (r.war_hits || 0) + (r.unranked_hits || 0) + (r.outside_attacks || 0) + (r.assists || 0) + (r.friendly_hits || 0) + (parseFloat(r.war_respect_gained) || 0) > 0
 
 // Returns a row for EVERY member passed in — members who don't qualify just
 // get units=0 (listed as "No pay") instead of being dropped.
 // splitMode 'even' ignores all attack/respect parameters: every non-excluded
 // member gets exactly one share.
-function computePayouts(attackerStats, { splitMode, excluded, warPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue, bonusRespectMode, bonusRespectValue }) {
+function computePayouts(attackerStats, { splitMode, excluded, warPct, unrankedPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue, bonusRespectMode, bonusRespectValue }) {
   const even = splitMode === 'even'
   // When cap is off, always use attack-based formula regardless of capType
   const useRespect = !even && capEnabled && capType === 'respect'
@@ -443,6 +446,7 @@ function computePayouts(attackerStats, { splitMode, excluded, warPct, outsidePct
       : useRespect
         ? respectForPayout
         : (r.war_hits        || 0) * warPct      / 100
+        + (r.unranked_hits   || 0) * (unrankedPct ?? 0) / 100
         + (r.outside_attacks || 0) * outsidePct  / 100
         + (r.assists         || 0) * assistPct   / 100
         + (r.friendly_hits   || 0) * (friendlyPct ?? 0) / 100
@@ -504,6 +508,7 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
   const [excluded,    setExcluded]    = useState([])         // attacker_ids left out of an even split
   const [excludedTo,  setExcludedTo]  = useState('faction')  // excluded shares: 'faction' keeps them, 'members' redistributes
   const [warPct,      setWarPct]      = useState(100)
+  const [unrankedPct, setUnrankedPct] = useState(0)
   const [outsidePct,  setOutsidePct]  = useState(0)
   const [assistPct,   setAssistPct]   = useState(0)
   const [friendlyPct, setFriendlyPct] = useState(0)
@@ -532,7 +537,8 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
         if (!d.payout) return
         const p = d.payout
         if (p.settings) {
-          setWarPct(p.settings.warPct ?? 100);    setOutsidePct(p.settings.outsidePct ?? 0)
+          setWarPct(p.settings.warPct ?? 100);    setUnrankedPct(p.settings.unrankedPct ?? 0)
+          setOutsidePct(p.settings.outsidePct ?? 0)
           setAssistPct(p.settings.assistPct ?? 0); setFriendlyPct(p.settings.friendlyPct ?? 0)
           setTotalAmount(p.settings.totalAmount ?? '')
           setFactionShare(p.settings.factionShare ?? 10); setCapEnabled(p.settings.capEnabled ?? false)
@@ -575,7 +581,7 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
   const allStats = [...mergedStats, ...rosterOnly]
 
   const isEven   = splitMode === 'even'
-  const settings = { splitMode, excluded, excludedTo, warPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue: parseFloat(capValue) || 0, totalAmount, factionShare, bonusRespectMode, bonusRespectValue }
+  const settings = { splitMode, excluded, excludedTo, warPct, unrankedPct, outsidePct, assistPct, friendlyPct, capEnabled, capType, capValue: parseFloat(capValue) || 0, totalAmount, factionShare, bonusRespectMode, bonusRespectValue }
   const rows         = computePayouts(allStats, settings)
   const totalUnits   = rows.reduce((s, r) => s + r.units, 0)
   const amount       = parseFloat(totalAmount) || 0
@@ -756,6 +762,7 @@ function PayoutCalculator({ warId, attackerStats, defendStats, roster, initialHi
         {!isEven && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginBottom: '16px' }}>
             <PctToggle label="War Hits"        value={warPct}      onChange={setWarPct}      disabled={useRespect} />
+            <PctToggle label="Unranked"        value={unrankedPct} onChange={setUnrankedPct} disabled={useRespect} />
             <PctToggle label="Chain / Outside" value={outsidePct}  onChange={setOutsidePct}  disabled={useRespect} />
             <PctToggle label="Assists"         value={assistPct}   onChange={setAssistPct}   disabled={useRespect} />
             <PctToggle label="Friendly Hits"   value={friendlyPct} onChange={setFriendlyPct} disabled={useRespect} />
@@ -1224,8 +1231,11 @@ function VerifyDataTab({ warId, war, oldSummary, onApplied }) {
   // Summary stat comparison rows
   const STAT_ROWS = [
     ['War Hits',       'total_war_hits',       false],
+    ['Unranked Hits',  'total_unranked_hits',   null],
+    ['Unranked Respect', 'total_unranked_respect', null],
     ['Defends Won',    'total_defends_won',     false],
     ['Enemy Hits',     'total_enemy_hits',      true],
+    ['Unranked Enemy Hits', 'total_unranked_enemy_hits', null],
     ['Outside Atks',   'total_outside_attacks', false],
     ['Assists',        'total_assists',         false],
     ['Friendly Hits',  'total_friendly_hits',   true],
