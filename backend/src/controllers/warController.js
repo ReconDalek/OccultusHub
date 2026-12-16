@@ -1960,6 +1960,11 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       war_respect_gained: 0, avg_fair_fight: 0,
       outside_attacks: 0, assists: 0, friendly_hits: 0,
       bonus_respect: 0, bonus_count: 0, energy_used: 0,
+      // Diagnostic only, not used for anything yet — same war_attack rows,
+      // counted a second way using Torn's own is_ranked_war flag instead of
+      // the result-string heuristic, so the two can be compared side by side
+      // before anything about hit-counting actually changes.
+      war_hits_is_ranked_war: 0, war_attacks_missing_flag: 0,
       _ff_sum: 0, _ff_count: 0,
     };
     return aMap[id];
@@ -1986,6 +1991,8 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       if (CHAIN_BONUS_COUNTS.has(chain)) { m.bonus_respect += respect_gain; m.bonus_count++; }
       m._ff_sum += modifiers?.fair_fight ?? 1; m._ff_count++;
       m.energy_used += 25;
+      if (a.is_ranked_war === true) m.war_hits_is_ranked_war++;
+      if (a.is_ranked_war == null) m.war_attacks_missing_flag++;
     } else if (attack_type === 'outside_attack') {
       const m = getA(a.attacker?.id ?? 0, a.attacker?.name ?? null);
       m.outside_attacks++;
@@ -2021,12 +2028,15 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
   let total_war_hits = 0, total_defends_won = 0, total_enemy_hits = 0;
   let total_outside_attacks = 0, total_assists = 0, total_friendly_hits = 0;
   let total_respect_gained = 0, total_respect_lost = 0;
+  let total_war_hits_is_ranked_war = 0, total_war_attacks_missing_flag = 0;
 
   for (const a of attacks) {
     const { attack_type, result, is_interrupted, respect_gain = 0 } = a;
     const success = !['Escape','Lost','Stalemate'].includes(result) && !is_interrupted;
     if (attack_type === 'war_attack') {
       if (success) total_war_hits++;
+      if (a.is_ranked_war === true) total_war_hits_is_ranked_war++;
+      if (a.is_ranked_war == null) total_war_attacks_missing_flag++;
       total_respect_gained += respect_gain;
     } else if (attack_type === 'war_defend') {
       if (success) { total_enemy_hits++; total_respect_lost += respect_gain; }
@@ -2049,6 +2059,9 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       total_respect_gained: Math.round(total_respect_gained * 100) / 100,
       total_respect_lost:   Math.round(total_respect_lost   * 100) / 100,
       total_net_respect:    Math.round((total_respect_gained - total_respect_lost) * 100) / 100,
+      // Diagnostic only — see getA() above for what these are comparing.
+      total_war_hits_is_ranked_war: total_war_hits_is_ranked_war,
+      total_war_attacks_missing_flag: total_war_attacks_missing_flag,
     },
     scoreCapInfo,
   };
