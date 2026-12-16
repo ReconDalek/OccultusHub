@@ -49,6 +49,7 @@ import * as meritController from './controllers/meritController.js';
 import * as chainRaffleController from './controllers/chainRaffleController.js';
 import * as halloweenWrappedController from './controllers/halloweenWrappedController.js';
 import * as watcherXanaxController from './controllers/watcherXanaxController.js';
+import * as apiTesterController from './controllers/apiTesterController.js';
 
 export async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
@@ -138,6 +139,10 @@ export async function handleRequest(request, env, ctx) {
 
     const isAdmin = await requireAdmin(user);
     if (!isAdmin) return errorResponse('Admin access required', 403);
+
+    if (pathname === '/api/admin/api-tester' && method === 'POST') {
+      return apiTesterController.testApiCall(request, env, user);
+    }
 
     // User management endpoints
     if (pathname === '/api/admin/users' && method === 'GET') {

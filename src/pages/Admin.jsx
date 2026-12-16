@@ -10,6 +10,7 @@ import WebhooksTab from '../components/AdminTabs/WebhooksTab'
 import PatchNotesTab from '../components/AdminTabs/PatchNotesTab'
 import AnalyticsTab from '../components/AdminTabs/AnalyticsTab'
 import AchievementsTab from '../components/AdminTabs/AchievementsTab'
+import ApiTesterTab from '../components/AdminTabs/ApiTesterTab'
 
 export default function Admin() {
   const [activeTab, setActiveTab] = useState('users')
@@ -26,6 +27,7 @@ export default function Admin() {
     { id: 'cards',       label: 'Cards' },
     { id: 'webhooks',    label: 'Webhooks' },
     { id: 'patch-notes', label: 'Patch Notes' },
+    { id: 'api-tester',  label: 'API Tester' },
   ]
 
   // Deep-link support (e.g. the Spotify OAuth callback returns to ?tab=music)
@@ -102,6 +104,7 @@ export default function Admin() {
           {activeTab === 'logs'     && <LogsTab />}
           {activeTab === 'webhooks' && <WebhooksTab />}
           {activeTab === 'patch-notes' && <PatchNotesTab />}
+          {activeTab === 'api-tester' && <ApiTesterTab />}
         </div>
       </div>
     </div>
