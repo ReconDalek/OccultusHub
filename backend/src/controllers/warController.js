@@ -1964,7 +1964,7 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       // war's qualifying rule (Torn's own is_ranked_war flag) — not a loss,
       // not a normal war hit, and not an outside_attack (that's a third
       // faction, not the war opponent).
-      unranked_hits: 0, unranked_respect: 0,
+      unqualified_hits: 0, unqualified_respect: 0,
       _ff_sum: 0, _ff_count: 0,
     };
     return aMap[id];
@@ -1974,7 +1974,7 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
     if (!dMap[id]) dMap[id] = {
       defender_id: id, defender_name: name,
       defends_won: 0, defends_lost: 0, defends_interrupted: 0,
-      respect_lost_defending: 0, unranked_enemy_hits: 0,
+      respect_lost_defending: 0, unqualified_enemy_hits: 0,
     };
     return dMap[id];
   };
@@ -1986,16 +1986,16 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
     // actually counts toward the war score. A landed hit that isn't
     // ranked-war-qualifying (this war's pan-only rule, confirmed via Verify)
     // still happened against the opposing faction and still paid real
-    // respect, so it's its own bucket ("unranked") rather than being folded
+    // respect, so it's its own bucket ("unqualified") rather than being folded
     // into either a real war hit or a loss.
     const landed      = !['Escape','Lost','Stalemate'].includes(result) && !is_interrupted;
     const rankedHit    = landed && a.is_ranked_war === true;
-    const unrankedHit  = landed && !rankedHit;
+    const unqualifiedHit  = landed && !rankedHit;
 
     if (attack_type === 'war_attack') {
       const m = getA(a.attacker?.id ?? 0, a.attacker?.name ?? null);
       if (rankedHit) { m.war_hits++; m.war_respect_gained += respect_gain; }
-      else if (unrankedHit) { m.unranked_hits++; m.unranked_respect += respect_gain; }
+      else if (unqualifiedHit) { m.unqualified_hits++; m.unqualified_respect += respect_gain; }
       else m.war_losses++;
       if (is_interrupted) m.war_interrupted++;
       if (rankedHit && CHAIN_BONUS_COUNTS.has(chain)) { m.bonus_respect += respect_gain; m.bonus_count++; }
@@ -2016,7 +2016,7 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
     } else if (attack_type === 'war_defend') {
       const d = getD(a.defender?.id ?? 0, a.defender?.name ?? null);
       if (rankedHit) { d.defends_lost++; d.respect_lost_defending += respect_gain; }
-      else if (unrankedHit) { d.unranked_enemy_hits++; }
+      else if (unqualifiedHit) { d.unqualified_enemy_hits++; }
       else d.defends_won++;
       if (is_interrupted) d.defends_interrupted++;
     }
@@ -2027,7 +2027,7 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
     avg_fair_fight:      m._ff_count > 0 ? Math.round(m._ff_sum / m._ff_count * 100) / 100 : 0,
     war_respect_gained:  Math.round(m.war_respect_gained * 100) / 100,
     bonus_respect:       Math.round(m.bonus_respect * 100) / 100,
-    unranked_respect:    Math.round(m.unranked_respect * 100) / 100,
+    unqualified_respect:    Math.round(m.unqualified_respect * 100) / 100,
     _ff_sum: undefined, _ff_count: undefined,
   })).sort((a, b) => b.war_hits - a.war_hits);
 
@@ -2038,19 +2038,19 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
   let total_war_hits = 0, total_defends_won = 0, total_enemy_hits = 0;
   let total_outside_attacks = 0, total_assists = 0, total_friendly_hits = 0;
   let total_respect_gained = 0, total_respect_lost = 0;
-  let total_unranked_hits = 0, total_unranked_respect = 0, total_unranked_enemy_hits = 0;
+  let total_unqualified_hits = 0, total_unqualified_respect = 0, total_unqualified_enemy_hits = 0;
 
   for (const a of attacks) {
     const { attack_type, result, is_interrupted, respect_gain = 0 } = a;
     const landed     = !['Escape','Lost','Stalemate'].includes(result) && !is_interrupted;
     const rankedHit   = landed && a.is_ranked_war === true;
-    const unrankedHit = landed && !rankedHit;
+    const unqualifiedHit = landed && !rankedHit;
     if (attack_type === 'war_attack') {
       if (rankedHit) { total_war_hits++; total_respect_gained += respect_gain; }
-      else if (unrankedHit) { total_unranked_hits++; total_unranked_respect += respect_gain; }
+      else if (unqualifiedHit) { total_unqualified_hits++; total_unqualified_respect += respect_gain; }
     } else if (attack_type === 'war_defend') {
       if (rankedHit) { total_enemy_hits++; total_respect_lost += respect_gain; }
-      else if (unrankedHit) total_unranked_enemy_hits++;
+      else if (unqualifiedHit) total_unqualified_enemy_hits++;
       else total_defends_won++;
     } else if (attack_type === 'outside_attack') total_outside_attacks++;
     else if (attack_type === 'assist')           total_assists++;
@@ -2070,9 +2070,9 @@ function aggregateVerifiedAttacks(attacks, scoreCap = null) {
       total_respect_gained: Math.round(total_respect_gained * 100) / 100,
       total_respect_lost:   Math.round(total_respect_lost   * 100) / 100,
       total_net_respect:    Math.round((total_respect_gained - total_respect_lost) * 100) / 100,
-      total_unranked_hits,
-      total_unranked_respect:    Math.round(total_unranked_respect * 100) / 100,
-      total_unranked_enemy_hits,
+      total_unqualified_hits,
+      total_unqualified_respect:    Math.round(total_unqualified_respect * 100) / 100,
+      total_unqualified_enemy_hits,
     },
     scoreCapInfo,
   };
