@@ -1224,6 +1224,8 @@ function VerifyDataTab({ warId, war, oldSummary, onApplied }) {
   // Summary stat comparison rows
   const STAT_ROWS = [
     ['War Hits',       'total_war_hits',       false],
+    ['War Hits (is_ranked_war)', 'total_war_hits_is_ranked_war', false],
+    ['War Attacks Missing Flag', 'total_war_attacks_missing_flag', true],
     ['Defends Won',    'total_defends_won',     false],
     ['Enemy Hits',     'total_enemy_hits',      true],
     ['Outside Atks',   'total_outside_attacks', false],

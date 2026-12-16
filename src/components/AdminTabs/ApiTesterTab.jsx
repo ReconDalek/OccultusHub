@@ -3,35 +3,47 @@ import { API_BASE_URL } from '../../config/api'
 
 // Lets an admin see a raw Torn API response without needing api.torn.com to
 // be reachable from their own machine — this Worker calls Torn constantly
-// already, so it just proxies one GET through, server-side. The key is only
-// ever sent for this one request; nothing here is stored.
+// already, so it just proxies one GET through, server-side, using the
+// caller's own stored key (never pasted in, never shown here).
 export default function ApiTesterTab() {
   const [path, setPath] = useState('faction/attacks?limit=5&sort=DESC')
-  const [key, setKey] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [result, setResult] = useState(null)
 
   const token = localStorage.getItem('occultusSession')
 
-  async function handleSend(e) {
-    e.preventDefault()
-    setLoading(true); setError(null); setResult(null)
+  async function send(pathToSend) {
+    setLoading(true); setError(null)
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/api-tester`, {
         method: 'POST',
         headers: { Authorization: token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, key }),
+        body: JSON.stringify({ path: pathToSend }),
       })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`)
       setResult(json)
     } catch (err) {
       setError(err.message)
+      setResult(null)
     } finally {
       setLoading(false)
     }
   }
+
+  function handleSubmit(e) {
+    e.preventDefault()
+    send(path)
+  }
+
+  function followLink(url) {
+    if (!url) return
+    setPath(url)
+    send(url)
+  }
+
+  const links = result?.body?._metadata?.links || {}
 
   const inputStyle = {
     background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.12)',
@@ -39,28 +51,39 @@ export default function ApiTesterTab() {
   }
   const labelStyle = { color: "var(--text-secondary)", fontSize: '11px', display: 'block', marginBottom: '4px' }
 
+  const navBtn = (url, label) => (
+    <button
+      type="button"
+      onClick={() => followLink(url)}
+      disabled={!url || loading}
+      style={{
+        background: url ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.02)',
+        border: `1px solid ${url ? 'rgba(255,255,255,0.15)' : 'rgba(255,255,255,0.06)'}`,
+        borderRadius: '8px', color: url ? '#f4f4f5' : "var(--text-ghost)",
+        padding: '8px 16px', fontSize: '13px', cursor: url && !loading ? 'pointer' : 'not-allowed',
+      }}
+    >
+      {label}
+    </button>
+  )
+
   return (
     <div>
       <h3 style={{ color: '#f4f4f5', fontSize: '15px', fontWeight: '600', marginBottom: '2px' }}>API Tester</h3>
       <p style={{ color: "var(--text-secondary)", fontSize: '12px', marginBottom: '16px' }}>
         One-off raw GET to Torn's v2 API, proxied through this Worker — useful when api.torn.com
-        isn't reachable from your own network. The key below is used for this single request only
-        and is never stored or logged.
+        isn't reachable from your own network. Uses your own stored API key server-side; it's
+        never shown here. <code>comment=OccHub</code> is added automatically if not already present.
       </p>
 
-      <form onSubmit={handleSend} style={{
+      <form onSubmit={handleSubmit} style={{
         background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)',
         borderRadius: '10px', padding: '16px', marginBottom: '20px',
       }}>
         <div style={{ marginBottom: '12px' }}>
-          <label style={labelStyle}>Path (after https://api.torn.com/v2/)</label>
+          <label style={labelStyle}>Path or full URL</label>
           <input style={inputStyle} required value={path} onChange={e => setPath(e.target.value)}
-            placeholder="faction/attacks?limit=5&sort=DESC" />
-        </div>
-        <div style={{ marginBottom: '12px' }}>
-          <label style={labelStyle}>Your API key</label>
-          <input style={inputStyle} required type="password" value={key} onChange={e => setKey(e.target.value)}
-            placeholder="Only used for this one request" autoComplete="off" />
+            placeholder="faction/attacks?limit=5&sort=DESC — or paste a full https://api.torn.com/... URL" />
         </div>
         <button type="submit" disabled={loading} style={{
           background: 'linear-gradient(135deg, #b3123f, #6d28d9)', border: 'none',
@@ -93,6 +116,11 @@ export default function ApiTesterTab() {
           }}>
             {JSON.stringify(result.body, null, 2)}
           </pre>
+
+          <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
+            {navBtn(links.prev, '← Prev')}
+            {navBtn(links.next, 'Next →')}
+          </div>
         </div>
       )}
     </div>
