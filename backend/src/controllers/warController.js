@@ -193,9 +193,14 @@ async function getWarScoreCapCutoff(env, warId) {
   const scoreCap = row?.score_cap ?? null;
   if (!scoreCap) return { scoreCap: null, cutoffTs: null };
 
+  // Only respect from qualifying hits counts toward a termed war's agreed
+  // target — an unqualified landed hit's respect was never really "won" for
+  // war-score purposes. NULL (not yet captured, i.e. an older war) passes.
   const { results } = await env.DB.prepare(
     `SELECT started_at AS ts, respect_gain AS respectGain FROM war_attacks
-     WHERE ranked_war_id=? AND attack_type='war_attack' ORDER BY started_at ASC, id ASC`
+     WHERE ranked_war_id=? AND attack_type='war_attack'
+       AND (is_ranked_war = 1 OR is_ranked_war IS NULL)
+     ORDER BY started_at ASC, id ASC`
   ).bind(warId).all();
   const cutoffTs = computeScoreCapCutoffTs(results || [], scoreCap);
   return { scoreCap, cutoffTs };
@@ -215,21 +220,33 @@ async function buildMemberStats(env, warId) {
   // capped and uncapped wars share the exact same query shape.
   const CAP_FILTER = `AND NOT (attack_type='war_attack' AND ? IS NOT NULL AND started_at > ?)`;
 
+  // A landed hit (result not Escape/Lost/Stalemate, not interrupted) only
+  // counts as a real war hit when Torn's own is_ranked_war flag agrees —
+  // this war required a specific weapon, and a landed hit without it still
+  // paid full personal respect while not counting toward the war score.
+  // NULL (not yet captured, i.e. an older war) is treated as qualifying, so
+  // wars finished before this flag existed keep their already-correct counts.
+  const LANDED       = `result NOT IN ('Escape','Lost','Stalemate') AND is_interrupted=0`;
+  const QUALIFIES     = `(is_ranked_war = 1 OR is_ranked_war IS NULL)`;
+  const DISQUALIFIES  = `is_ranked_war = 0`;
+
   const { results: attackerStats } = await env.DB.prepare(
     `SELECT
        attacker_id, attacker_name,
        COUNT(CASE WHEN attack_type='war_attack' THEN 1 END)                                                              AS war_attacks,
-       COUNT(CASE WHEN attack_type='war_attack' AND result NOT IN ('Escape','Lost','Stalemate') AND is_interrupted=0 THEN 1 END) AS war_hits,
+       COUNT(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${QUALIFIES} THEN 1 END)                               AS war_hits,
+       COUNT(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${DISQUALIFIES} THEN 1 END)                            AS unqualified_hits,
        COUNT(CASE WHEN attack_type='war_attack' AND (result IN ('Escape','Lost') OR is_interrupted=1) THEN 1 END)        AS war_losses,
        COUNT(CASE WHEN attack_type='war_attack' AND is_interrupted=1 THEN 1 END)                                         AS war_interrupted,
-       ROUND(SUM(CASE WHEN attack_type='war_attack'    THEN respect_gain ELSE 0 END), 2)                                 AS war_respect_gained,
+       ROUND(SUM(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${QUALIFIES} THEN respect_gain ELSE 0 END), 2)     AS war_respect_gained,
+       ROUND(SUM(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${DISQUALIFIES} THEN respect_gain ELSE 0 END), 2)  AS unqualified_respect,
        ROUND(AVG(CASE WHEN attack_type='war_attack'    THEN fair_fight   END), 2)                                        AS avg_fair_fight,
        COUNT(CASE WHEN attack_type='outside_attack'    THEN 1 END)                                                       AS outside_attacks,
        ROUND(SUM(CASE WHEN attack_type='outside_attack' THEN respect_gain ELSE 0 END), 2)                                AS outside_respect,
        COUNT(CASE WHEN attack_type='assist'            THEN 1 END)                                                       AS assists,
        COUNT(CASE WHEN attack_type='friendly_hit'      THEN 1 END)                                                       AS friendly_hits,
-       ROUND(SUM(CASE WHEN attack_type='war_attack' AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000) THEN respect_gain ELSE 0 END), 2) AS bonus_respect,
-       COUNT(CASE WHEN attack_type='war_attack' AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000) THEN 1 END)                            AS bonus_count,
+       ROUND(SUM(CASE WHEN attack_type='war_attack' AND ${QUALIFIES} AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000) THEN respect_gain ELSE 0 END), 2) AS bonus_respect,
+       COUNT(CASE WHEN attack_type='war_attack' AND ${QUALIFIES} AND chain_count IN (10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000) THEN 1 END)                            AS bonus_count,
        COUNT(CASE WHEN attack_type IN ('war_attack','outside_attack','assist') THEN 1 END) * 25                          AS energy_used
      FROM war_attacks WHERE ranked_war_id=? AND attacker_id>0 AND attack_type NOT IN ('war_defend','outside_defend') ${CAP_FILTER}
      GROUP BY attacker_id, attacker_name ORDER BY war_hits DESC`
@@ -239,50 +256,52 @@ async function buildMemberStats(env, warId) {
     `SELECT
        defender_id, defender_name,
        COUNT(*)                                                                                                    AS total_defends,
-       COUNT(CASE WHEN result NOT IN ('Escape','Lost','Stalemate') AND is_interrupted=0 THEN 1 END)              AS defends_lost,
+       COUNT(CASE WHEN ${LANDED} AND ${QUALIFIES} THEN 1 END)                                                      AS defends_lost,
+       COUNT(CASE WHEN ${LANDED} AND ${DISQUALIFIES} THEN 1 END)                                                   AS unqualified_enemy_hits,
        COUNT(CASE WHEN result IN ('Escape','Lost','Stalemate') OR is_interrupted=1 THEN 1 END)                   AS defends_won,
        COUNT(CASE WHEN is_interrupted=1 THEN 1 END)                                                              AS defends_interrupted,
        -- respect_loss in Torn API v2 is 0 for war_defend rows; respect_gain holds the attacker's gain = our member's loss
-       ROUND(SUM(CASE WHEN result NOT IN ('Escape','Lost','Stalemate') AND is_interrupted=0 THEN respect_gain ELSE 0 END), 2) AS respect_lost_defending
+       ROUND(SUM(CASE WHEN ${LANDED} AND ${QUALIFIES} THEN respect_gain ELSE 0 END), 2) AS respect_lost_defending
      FROM war_attacks WHERE ranked_war_id=? AND attack_type='war_defend' AND defender_id>0
      GROUP BY defender_id, defender_name`
   ).bind(warId).all();
 
   const totals = await env.DB.prepare(
     `SELECT
-       -- Successful hits we landed on the enemy (war_attack, did not fail)
-       COUNT(CASE WHEN attack_type='war_attack'
-                   AND result NOT IN ('Escape','Lost','Stalemate')
-                   AND is_interrupted=0 THEN 1 END)                                             AS total_war_hits,
+       -- Successful hits we landed on the enemy (war_attack, qualifying)
+       COUNT(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${QUALIFIES} THEN 1 END)      AS total_war_hits,
+
+       -- Landed on the enemy but didn't meet this war's qualifying rule
+       COUNT(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${DISQUALIFIES} THEN 1 END)   AS total_unqualified_hits,
 
        -- Defends we won: enemy attacked us but failed
        COUNT(CASE WHEN attack_type='war_defend'
                    AND (result IN ('Escape','Lost','Stalemate') OR is_interrupted=1) THEN 1 END) AS total_defends_won,
 
-       -- Enemy attacks that landed on us (they succeeded)
-       COUNT(CASE WHEN attack_type='war_defend'
-                   AND result NOT IN ('Escape','Lost','Stalemate')
-                   AND is_interrupted=0 THEN 1 END)                                             AS total_enemy_hits,
+       -- Enemy attacks that landed on us and qualified
+       COUNT(CASE WHEN attack_type='war_defend' AND ${LANDED} AND ${QUALIFIES} THEN 1 END)      AS total_enemy_hits,
+
+       -- Enemy attacks that landed on us but didn't qualify
+       COUNT(CASE WHEN attack_type='war_defend' AND ${LANDED} AND ${DISQUALIFIES} THEN 1 END)   AS total_unqualified_enemy_hits,
 
        COUNT(CASE WHEN attack_type='outside_attack' THEN 1 END)                                 AS total_outside_attacks,
        COUNT(CASE WHEN attack_type='assist'         THEN 1 END)                                 AS total_assists,
        COUNT(CASE WHEN attack_type='friendly_hit'   THEN 1 END)                                 AS total_friendly_hits,
 
-       -- Respect we gained from our successful war attacks
-       ROUND(SUM(CASE WHEN attack_type='war_attack' THEN respect_gain ELSE 0 END), 2)           AS total_respect_gained,
+       -- Respect we gained from qualifying war attacks only
+       ROUND(SUM(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${QUALIFIES} THEN respect_gain ELSE 0 END), 2) AS total_respect_gained,
 
-       -- Respect we lost when the enemy successfully attacked us
+       -- Respect from landed-but-unqualified attacks — real respect, doesn't count as war income
+       ROUND(SUM(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${DISQUALIFIES} THEN respect_gain ELSE 0 END), 2) AS total_unqualified_respect,
+
+       -- Respect we lost when the enemy successfully (and qualifyingly) attacked us
        -- (Torn API v2 stores attacker's gain in respect_gain; respect_loss is 0 for these rows)
-       ROUND(SUM(CASE WHEN attack_type='war_defend'
-                       AND result NOT IN ('Escape','Lost','Stalemate')
-                       AND is_interrupted=0 THEN respect_gain ELSE 0 END), 2)                   AS total_respect_lost,
+       ROUND(SUM(CASE WHEN attack_type='war_defend' AND ${LANDED} AND ${QUALIFIES} THEN respect_gain ELSE 0 END), 2) AS total_respect_lost,
 
        -- Net respect across war context
        ROUND(
-         SUM(CASE WHEN attack_type='war_attack' THEN respect_gain ELSE 0 END) -
-         SUM(CASE WHEN attack_type='war_defend'
-                   AND result NOT IN ('Escape','Lost','Stalemate')
-                   AND is_interrupted=0 THEN respect_gain ELSE 0 END)
+         SUM(CASE WHEN attack_type='war_attack' AND ${LANDED} AND ${QUALIFIES} THEN respect_gain ELSE 0 END) -
+         SUM(CASE WHEN attack_type='war_defend' AND ${LANDED} AND ${QUALIFIES} THEN respect_gain ELSE 0 END)
        , 2)                                                                                       AS total_net_respect
      FROM war_attacks WHERE ranked_war_id=? ${CAP_FILTER}`
   ).bind(warId, cutoffTs, cutoffTs).first();
@@ -1016,8 +1035,8 @@ async function fetchAndStoreAttacks(env, warId, factionId, opponentFactionId, wa
         `INSERT OR IGNORE INTO war_attacks
            (ranked_war_id, faction_id, torn_attack_id, attacker_id, attacker_name,
             defender_id, defender_name, attack_type, result, respect_gain, respect_loss,
-            is_interrupted, fair_fight, started_at, chain_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            is_interrupted, fair_fight, started_at, chain_count, is_ranked_war)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         warId, factionId, attack.id,
         attack.attacker?.id   ?? 0, attack.attacker?.name ?? null,
@@ -1025,7 +1044,8 @@ async function fetchAndStoreAttacks(env, warId, factionId, opponentFactionId, wa
         attackType, attack.result ?? null,
         attack.respect_gain   ?? 0, attack.respect_loss ?? 0,
         attack.is_interrupted ? 1 : 0, attack.modifiers?.fair_fight ?? 1,
-        attack.started, attack.chain ?? 0
+        attack.started, attack.chain ?? 0,
+        attack.is_ranked_war != null ? (attack.is_ranked_war ? 1 : 0) : null
       ).run();
       if (meta?.changes > 0) totalNew++;
     }
@@ -2159,6 +2179,7 @@ export async function verifyWarData(request, env) {
       fair_fight:     a.modifiers?.fair_fight ?? 1,
       started_at:     a.started,
       chain_count:    a.chain ?? 0,
+      is_ranked_war:  a.is_ranked_war != null ? (a.is_ranked_war ? 1 : 0) : null,
     }));
 
     // Diff against whatever's currently tracked in war_attacks, so leadership can
@@ -2234,14 +2255,15 @@ export async function applyVerifiedWarData(request, env) {
         `INSERT OR IGNORE INTO war_attacks
            (ranked_war_id, faction_id, torn_attack_id, attacker_id, attacker_name,
             defender_id, defender_name, attack_type, result, respect_gain, respect_loss,
-            is_interrupted, fair_fight, started_at, chain_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            is_interrupted, fair_fight, started_at, chain_count, is_ranked_war)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const bound = attacks.map(a => insertStmt.bind(
         warId, war.faction_id, a.torn_attack_id, a.attacker_id, a.attacker_name,
         a.defender_id, a.defender_name, a.attack_type, a.result,
         a.respect_gain ?? 0, a.respect_loss ?? 0, a.is_interrupted ?? 0,
-        a.fair_fight ?? 1, a.started_at, a.chain_count ?? 0
+        a.fair_fight ?? 1, a.started_at, a.chain_count ?? 0,
+        a.is_ranked_war != null ? (a.is_ranked_war ? 1 : 0) : null
       ));
 
       // D1 batch sends many statements in one round trip instead of awaiting

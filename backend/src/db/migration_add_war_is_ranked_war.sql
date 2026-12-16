@@ -1,0 +1,12 @@
+-- Torn's attack log carries an explicit is_ranked_war flag per attack,
+-- independent of respect_gain/result — confirmed live on the Undead Crows
+-- war (this war required a specific weapon; an attack without it could still
+-- pay full personal respect while not counting toward the war score).
+-- Classification previously relied only on faction-id match plus a
+-- result-string check, so these were wrongly counted as full war hits.
+--
+-- NULL means "not yet captured" (every war ingested before this fix) and is
+-- treated as qualifying everywhere this is checked — old wars finished
+-- before this Torn rule existed shouldn't have their already-correct hit
+-- counts retroactively zeroed out just because the flag was never stored.
+ALTER TABLE war_attacks ADD COLUMN is_ranked_war INTEGER;
