@@ -1246,8 +1246,6 @@ const SUGGESTION_STATUS_STYLE = {
   joined_wrong_position: { label: 'Joined different slot', color: '#fb923c' },
   slot_filled_elsewhere: { label: 'Filled elsewhere',   color: '#fb923c' },
   expired_unfilled:      { label: 'Expired unfilled',   color: '#f87171' },
-  stale_unfilled:        { label: 'Stale, retrying',    color: '#fb923c' },
-  superseded:            { label: 'Superseded',         color: "var(--text-faint)" },
 }
 
 function FitRow({ f }) {

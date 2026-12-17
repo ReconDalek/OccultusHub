@@ -1908,7 +1908,7 @@ export async function getRotationSuggestions(request, env, user) {
       `SELECT * FROM oc_rotation_suggestions WHERE faction_id = ? AND status = 'pending' ORDER BY suggested_at DESC`
     ).bind(factionId).all();
     const { results: recent } = await env.DB.prepare(
-      `SELECT * FROM oc_rotation_suggestions WHERE faction_id = ? AND status != 'pending'
+      `SELECT * FROM oc_rotation_suggestions WHERE faction_id = ? AND status NOT IN ('pending', 'stale_unfilled', 'superseded')
        ORDER BY resolved_at DESC LIMIT 50`
     ).bind(factionId).all();
 
