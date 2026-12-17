@@ -1,6 +1,7 @@
 import { generateToken, computeEffectiveAccess } from '../middleware/auth.js';
 import { jsonResponse, errorResponse } from '../middleware/errorHandler.js';
 import { logInfo, logWarn, logError } from '../services/logger.js';
+import { authHeader, parseTornResponse } from '../services/tornApiService.js';
 
 const TORN_API_BASE = 'https://api.torn.com/v2';
 
@@ -15,17 +16,21 @@ export async function login(request, env) {
     // Validate API key and fetch all needed data in two parallel requests
     let tornProfile, tornFactionData, calendarStartTime = null;
     try {
-      const headers = { Authorization: `ApiKey ${apiKey}` };
+      const headers = authHeader(apiKey);
       const [userRes, keyRes] = await Promise.all([
         fetch(`${TORN_API_BASE}/user?selections=profile,faction,calendar&comment=OccHub`, { headers }),
         fetch(`${TORN_API_BASE}/key/info?comment=OccHub`, { headers }),
       ]);
 
-      if (!userRes.ok) {
-        return errorResponse('Invalid API key', 401);
-      }
-      const userRaw = await userRes.json();
-      if (userRaw.error) {
+      // parseTornResponse throws on BOTH shapes Torn can send back an invalid
+      // key as — today's HTTP 200 + {"error":{...}} body, and the real 4xx
+      // some endpoints already return when sent X-Http-Status-Codes — so
+      // this keeps rejecting bad keys correctly either way, now and after
+      // Torn's 2027-06-01 breaking change.
+      let userRaw;
+      try {
+        userRaw = await parseTornResponse(userRes);
+      } catch {
         return errorResponse('Invalid API key', 401);
       }
       tornProfile = userRaw.profile;
@@ -33,12 +38,14 @@ export async function login(request, env) {
       const rawTime = userRaw.calendar?.start_time ?? null;
       if (rawTime) calendarStartTime = rawTime.replace(/\s*TCT$/i, '').trim();
 
-      if (keyRes.ok) {
-        const keyRaw = await keyRes.json();
+      try {
+        const keyRaw = await parseTornResponse(keyRes);
         const level = keyRaw?.info?.access?.level ?? 0;
         if (level < 3) {
           return errorResponse('Your API key must be Limited Access (level 3) or higher to use this site', 403);
         }
+      } catch {
+        // key/info failing isn't fatal to login itself — access level just can't be checked this time.
       }
     } catch (err) {
       console.error('Torn API fetch error:', err);
@@ -215,25 +222,17 @@ export async function syncUserKeys(env) {
         const apiKey = atob(u.api_key);
         const res = await fetch(
           `${TORN_API_BASE}/user?selections=profile,faction&comment=OccHub`,
-          { headers: { Authorization: `ApiKey ${apiKey}` } }
+          { headers: authHeader(apiKey) }
         );
 
-        if (!res.ok) {
+        let raw;
+        try {
+          raw = await parseTornResponse(res);
+        } catch (parseErr) {
           errors++;
           await logWarn(env, {
             category: 'cron', event: 'user_key_sync_error',
-            message: `Key sync: API error for ${u.username} (${u.torn_user_id}): HTTP ${res.status}`,
-            torn_user_id: u.torn_user_id, username: u.username,
-          });
-          return;
-        }
-
-        const raw = await res.json();
-        if (raw.error) {
-          errors++;
-          await logWarn(env, {
-            category: 'cron', event: 'user_key_sync_invalid',
-            message: `Key sync: Invalid/expired key for ${u.username} (${u.torn_user_id}): ${raw.error.error ?? raw.error}`,
+            message: `Key sync: API error for ${u.username} (${u.torn_user_id}): ${parseErr.message}`,
             torn_user_id: u.torn_user_id, username: u.username,
           });
           return;

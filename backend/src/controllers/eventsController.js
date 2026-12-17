@@ -1,4 +1,5 @@
 import { jsonResponse, errorResponse } from '../middleware/errorHandler.js';
+import { authHeader } from '../services/tornApiService.js';
 
 export async function getEvents(request, env) {
   try {
@@ -101,11 +102,14 @@ export async function importTornEvents(request, env, user) {
     const apiKey = atob(userData.api_key);
 
     const tornRes = await fetch('https://api.torn.com/v2/torn/calendar?comment=OccHub', {
-      headers: { Authorization: `ApiKey ${apiKey}` },
+      headers: authHeader(apiKey),
     });
+    // Torn still mostly returns HTTP 200 with an {"error":{...}} body for a
+    // bad/expired key today, so !tornRes.ok alone can't be trusted to catch
+    // it — check both the real (future-proof) status and the body shape.
     if (!tornRes.ok) return errorResponse('Failed to fetch Torn calendar', 502);
-
     const tornData = await tornRes.json();
+    if (tornData?.error) return errorResponse(`Torn API error: ${tornData.error.error || 'invalid key'}`, 502);
     const { competitions = [], events = [] } = tornData?.calendar ?? {};
 
     const toInsert = [
@@ -203,7 +207,7 @@ export async function createFactionSchedule(request, env, user) {
         if (apiKeyObj?.key) {
           const tornRes = await fetch(
             `https://api.torn.com/v2/faction/${opponent_faction_id}/basic?comment=OccHub`,
-            { headers: { Authorization: `ApiKey ${apiKeyObj.key}` } }
+            { headers: authHeader(apiKeyObj.key) }
           );
           if (tornRes.ok) {
             const tornData = await tornRes.json();
@@ -253,7 +257,7 @@ export async function advanceFactionSchedule(request, env, user) {
         if (apiKeyObj?.key) {
           const tornRes = await fetch(
             `https://api.torn.com/v2/faction/${opponent_faction_id}/basic?comment=OccHub`,
-            { headers: { Authorization: `ApiKey ${apiKeyObj.key}` } }
+            { headers: authHeader(apiKeyObj.key) }
           );
           if (tornRes.ok) {
             const tornData = await tornRes.json();

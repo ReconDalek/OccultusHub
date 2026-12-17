@@ -1,4 +1,5 @@
 import { jsonResponse, errorResponse } from '../middleware/errorHandler.js';
+import { authHeader } from '../services/tornApiService.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /api/admin/api-tester  { path }
@@ -53,7 +54,7 @@ export async function testApiCall(request, env, user) {
 
   let res;
   try {
-    res = await fetch(url, { headers: { Authorization: `ApiKey ${key}` } });
+    res = await fetch(url, { headers: authHeader(key) });
   } catch (e) {
     return errorResponse('Request to Torn failed: ' + e.message, 502);
   }

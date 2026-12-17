@@ -24,6 +24,7 @@
 // they were active in either half.
 
 import { jsonResponse, errorResponse } from '../middleware/errorHandler.js';
+import { authHeader } from '../services/tornApiService.js';
 
 const TORN_API_BASE   = 'https://api.torn.com/v2';
 const SLOT_SECONDS    = 1800;
@@ -80,14 +81,19 @@ async function fetchFactionSnapshot(factionId, rotator) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const key = rotator.next();
     if (!key) throw Object.assign(new Error('No usable API keys'), { noKeys: true });
-    let data;
+    let res, data;
     try {
-      const res = await fetch(
+      res = await fetch(
         `${TORN_API_BASE}/faction?id=${factionId}&selections=basic,members&striptags=true&comment=OccHub-activity`,
-        { headers: { Authorization: `ApiKey ${key}` } }
+        { headers: authHeader(key) }
       );
-      if (!res.ok) { if (attempt < 2) continue; throw new Error(`HTTP ${res.status}`); }
-      data = await res.json();
+      // Read the body before branching on res.ok — Torn still mostly returns
+      // HTTP 200 with an {"error":{...}} body today, but some endpoints
+      // already honour the X-Http-Status-Codes header above and return a
+      // real 4xx with the same error body, so the error check below has to
+      // run regardless of status.
+      const text = await res.text();
+      try { data = text ? JSON.parse(text) : null; } catch { data = null; }
     } catch (e) {
       if (attempt < 2) continue;
       throw e;
@@ -96,6 +102,8 @@ async function fetchFactionSnapshot(factionId, rotator) {
       if (BAD_KEY_CODES.has(data.error.code)) { rotator.drop(key); continue; }
       throw Object.assign(new Error(`Torn API error ${data.error.code}: ${data.error.error}`), { tornCode: data.error.code });
     }
+    if (!res.ok) { if (attempt < 2) continue; throw new Error(`HTTP ${res.status}`); }
+    if (data === null) { if (attempt < 2) continue; throw new Error(`Invalid JSON response from Torn API (HTTP ${res.status})`); }
     return data;
   }
   throw new Error('Torn API: retries exhausted');

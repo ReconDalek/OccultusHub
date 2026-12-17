@@ -1,5 +1,5 @@
 import { jsonResponse, errorResponse } from '../middleware/errorHandler.js';
-import { fetchWithRetry } from '../services/tornApiService.js';
+import { fetchWithRetry, authHeader } from '../services/tornApiService.js';
 import { checkBotSecret } from './ocInactivityController.js';
 
 const PRINCIPAL_PER_COMPANY = 4_000_000_000;
@@ -74,7 +74,7 @@ export async function fetchAndCacheCompanyProfits(env) {
     try {
       const data = await fetchWithRetry(
         `https://api.torn.com/v2/company?selections=profile,employees,stock&id=${row.company_id}&cat=main`,
-        { Authorization: `ApiKey ${apiKey}` }
+        authHeader(apiKey)
       );
 
       if (data?.error) throw new Error(`Torn API error ${data.error.code}: ${data.error.error}`);

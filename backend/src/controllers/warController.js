@@ -1,5 +1,5 @@
 import { jsonResponse, errorResponse } from '../middleware/errorHandler.js';
-import { getStaffApiKeyForFaction, getStaffApiKeysForFaction, fetchWithRetry } from '../services/tornApiService.js';
+import { getStaffApiKeyForFaction, getStaffApiKeysForFaction, fetchWithRetry, authHeader, parseTornResponse } from '../services/tornApiService.js';
 import { logInfo, logWarn, logError } from '../services/logger.js';
 import { getKickThresholdCounts } from './activityController.js';
 
@@ -1815,7 +1815,7 @@ async function fetchPageRotating(url, keyPool, page, usedKeys) {
   for (let attempt = 0; attempt < keyPool.length; attempt++) {
     const keyObj = keyPool[(page + attempt) % keyPool.length];
     try {
-      const data = await fetchWithRetry(url, { Authorization: `ApiKey ${keyObj.key}` });
+      const data = await fetchWithRetry(url, authHeader(keyObj.key));
       usedKeys.set(keyObj.tornUserId, keyObj.username);
       return { data, keyUsed: keyObj.username };
     } catch (e) {
@@ -2338,11 +2338,9 @@ export async function backfillHistoricWars(request, env) {
 
       const res = await fetch(
         `${TORN_API_BASE}/faction/rankedwars?limit=10&sort=DESC&comment=OccHub`,
-        { headers: { Authorization: `ApiKey ${apiKey}` } }
+        { headers: authHeader(apiKey) }
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.error) throw new Error(data.error.error || JSON.stringify(data.error));
+      const data = await parseTornResponse(res);
 
       const wars   = data.rankedwars || [];
       let inserted = 0;

@@ -4,12 +4,41 @@ const TORN_API_BASE = 'https://api.torn.com/v2';
 const MAX_RETRIES   = 3;
 const BASE_DELAY_MS = 2000;
 
-function authHeader(key) {
-  return { Authorization: `ApiKey ${key}` };
+// X-Http-Status-Codes opts into Torn's new (announced 2026-12) real HTTP
+// status codes on error — currently only some endpoints honour it; the rest
+// keep returning HTTP 200 with an {"error":{...}} body until it becomes
+// mandatory for all of API v2 on 2027-06-01. Sending it everywhere now costs
+// nothing (endpoints that don't support it yet just ignore it) and means we
+// already get the real status where it IS supported, instead of waiting for
+// the mandatory flip. parseTornResponse below is what actually makes both
+// shapes transparent to every caller.
+export function authHeader(key) {
+  return { Authorization: `ApiKey ${key}`, 'X-Http-Status-Codes': 'true' };
 }
 
 async function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Parses a Torn API response, handling both the pre-2027 shape (always HTTP
+// 200, errors as a {"error":{"code":N,"error":"..."}} body) and the post-2027
+// shape (real 4xx/5xx status, same error body) uniformly. Always throws the
+// SAME "Torn API error: <message>" string either way, so every downstream
+// check keyed off that text (isKeyError, isPersistentKeyError, isRetryable)
+// keeps working regardless of which shape a given endpoint/date returns.
+export async function parseTornResponse(response) {
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { /* not JSON */ }
+  }
+  if (data?.error) {
+    const code = data.error.code != null ? ` (code ${data.error.code})` : '';
+    throw new Error(`Torn API error: ${data.error.error || JSON.stringify(data.error)}${code}`);
+  }
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+  if (data === null) throw new Error(`Invalid JSON response from Torn API (HTTP ${response.status})`);
+  return data;
 }
 
 // Torn error text for a problem with the key itself (as opposed to the
@@ -126,14 +155,7 @@ export async function fetchWithRetry(url, authOrGetKey = {}, env = null, maxRetr
     }
     try {
       const response = await fetch(url, { headers });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-      const data = await response.json();
-      if (data.error) {
-        throw new Error(`Torn API error: ${data.error.error || JSON.stringify(data.error)}`);
-      }
-      return data;
+      return await parseTornResponse(response);
     } catch (error) {
       if (!isRetryable(error, !!getFreshKey)) throw error; // fast-fail non-transient errors
       lastError = error;
