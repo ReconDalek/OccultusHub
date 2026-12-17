@@ -305,7 +305,7 @@ export default function ForumEditor({ content = '', onChange }) {
             .tiptap-editor .tiptap p { margin: 0 0 8px 0; }
             .tiptap-editor .tiptap p.is-editor-empty:first-child::before {
               content: attr(data-placeholder);
-              color: #52525b;
+              color: #71717a;
               pointer-events: none;
               float: left;
               height: 0;

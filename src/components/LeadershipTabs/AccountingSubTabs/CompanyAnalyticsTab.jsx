@@ -103,13 +103,13 @@ function MiniChart({ title, dates, series, type = 'line', valueFmt = fmtUnits })
           {yTicks.map((tick, i) => (
             <g key={i}>
               <line x1={CPAD.left} y1={CPAD.top + yOf(tick)} x2={CPAD.left + CIW} y2={CPAD.top + yOf(tick)} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-              <text x={CPAD.left - 8} y={CPAD.top + yOf(tick) + 4} textAnchor="end" fill="#52525b" fontSize="10">
+              <text x={CPAD.left - 8} y={CPAD.top + yOf(tick) + 4} textAnchor="end" fill="#71717a" fontSize="10">
                 {Math.abs(tick) >= 1000 ? `${(tick / 1000).toFixed(1)}k` : Math.round(tick)}
               </text>
             </g>
           ))}
           {dates.map((d, i) => (i % xLabelStep === 0 || i === dates.length - 1) && (
-            <text key={d} x={CPAD.left + xOf(i)} y={CPAD.top + CIH + 16} textAnchor="middle" fill="#52525b" fontSize="10">
+            <text key={d} x={CPAD.left + xOf(i)} y={CPAD.top + CIH + 16} textAnchor="middle" fill="#71717a" fontSize="10">
               {fmtShortDate(d)}
             </text>
           ))}

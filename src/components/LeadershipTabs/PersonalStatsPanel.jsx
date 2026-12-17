@@ -437,7 +437,7 @@ function LineChart({ series, statLabel }) {
               />
               <text
                 x={PAD.left - 8} y={PAD.top + y + 4}
-                textAnchor="end" fill="#52525b" fontSize="10"
+                textAnchor="end" fill="#71717a" fontSize="10"
               >
                 {tick >= 1000 ? `${(tick / 1000).toFixed(1)}k` : tick}
               </text>
@@ -450,7 +450,7 @@ function LineChart({ series, statLabel }) {
           <text
             key={date}
             x={PAD.left + xOf(date)} y={PAD.top + INNER_H + 18}
-            textAnchor="middle" fill="#52525b" fontSize="10"
+            textAnchor="middle" fill="#71717a" fontSize="10"
           >
             {fmtDate(date)}
           </text>

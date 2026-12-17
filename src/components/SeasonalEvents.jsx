@@ -43,17 +43,17 @@ function foundingYears() {
 // Format: CSS custom property declarations injected onto body.
 const TV = {
   // warm red/crimson → rose-grey
-  red:    '--text-muted:#9e8a8b;--text-faint:#7a6a6b;--text-ghost:#5c4f50;--text-secondary:#c4aaab;',
+  red:    '--text-muted:#9e8a8b;--text-faint:#9e8a8b;--text-ghost:#5c4f50;--text-secondary:#c4aaab;',
   // orange/amber/fire → warm amber-grey
-  fire:   '--text-muted:#9e8e7a;--text-faint:#7a6e5e;--text-ghost:#5c5248;--text-secondary:#c4b49a;',
+  fire:   '--text-muted:#9e8e7a;--text-faint:#9e8e7a;--text-ghost:#5c5248;--text-secondary:#c4b49a;',
   // amber/gold → warm ochre-grey
-  gold:   '--text-muted:#9e9278;--text-faint:#7a7060;--text-ghost:#5c5448;--text-secondary:#c4b898;',
+  gold:   '--text-muted:#9e9278;--text-faint:#9e9278;--text-ghost:#5c5448;--text-secondary:#c4b898;',
   // blue/frost/ice → cool slate-grey
-  frost:  '--text-muted:#7a8a9e;--text-faint:#5e6c7a;--text-ghost:#4a545e;--text-secondary:#a0b4c8;',
+  frost:  '--text-muted:#7a8a9e;--text-faint:#7a8a9e;--text-ghost:#4a545e;--text-secondary:#a0b4c8;',
   // purple/violet → lavender-grey
-  purple: '--text-muted:#8a7a9e;--text-faint:#6a5e7a;--text-ghost:#504860;--text-secondary:#b0a0c8;',
+  purple: '--text-muted:#8a7a9e;--text-faint:#8a7a9e;--text-ghost:#504860;--text-secondary:#b0a0c8;',
   // green → sage-grey
-  green:  '--text-muted:#7a9e84;--text-faint:#5e7a66;--text-ghost:#485c50;--text-secondary:#a0c4a8;',
+  green:  '--text-muted:#7a9e84;--text-faint:#7a9e84;--text-ghost:#485c50;--text-secondary:#a0c4a8;',
 }
 
 export const EVENT_DEFS = [

@@ -99,7 +99,7 @@ function ProgressionChart({ factions, months, metric, view }) {
           return (
             <g key={i}>
               <line x1={PAD.left} y1={PAD.top + y} x2={PAD.left + INNER_W} y2={PAD.top + y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-              <text x={PAD.left - 8} y={PAD.top + y + 4} textAnchor="end" fill="#52525b" fontSize="10">
+              <text x={PAD.left - 8} y={PAD.top + y + 4} textAnchor="end" fill="#71717a" fontSize="10">
                 {tick >= 1000 ? `${(tick / 1000).toFixed(1)}k` : tick.toFixed(tick < 10 ? 1 : 0)}
               </text>
             </g>
@@ -107,7 +107,7 @@ function ProgressionChart({ factions, months, metric, view }) {
         })}
 
         {xLabels.map(mk => (
-          <text key={mk} x={PAD.left + xOf(mk)} y={PAD.top + INNER_H + 18} textAnchor="middle" fill="#52525b" fontSize="10">
+          <text key={mk} x={PAD.left + xOf(mk)} y={PAD.top + INNER_H + 18} textAnchor="middle" fill="#71717a" fontSize="10">
             {fmtMonth(mk)}
           </text>
         ))}

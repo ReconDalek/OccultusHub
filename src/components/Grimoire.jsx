@@ -235,7 +235,7 @@ export default function Grimoire({ open, onClose, openToPage = null }) {
           minHeight: '240px',
           animation: flipping ? 'grimPageFlip 0.52s ease-in-out' : 'none',
         }}>
-          <div style={{ textAlign: 'center', color: 'rgba(109,40,217,0.3)', fontSize: '14px', letterSpacing: '6px', marginBottom: '20px', fontFamily: 'monospace' }}>
+          <div style={{ textAlign: 'center', color: 'rgba(167,139,250,0.6)', fontSize: '14px', letterSpacing: '6px', marginBottom: '20px', fontFamily: 'monospace' }}>
             ⋯ ✦ ⋯
           </div>
 
@@ -289,7 +289,7 @@ export default function Grimoire({ open, onClose, openToPage = null }) {
             </>
           )}
 
-          <div style={{ textAlign: 'center', color: 'rgba(109,40,217,0.3)', fontSize: '14px', letterSpacing: '6px', marginTop: '20px', fontFamily: 'monospace' }}>
+          <div style={{ textAlign: 'center', color: 'rgba(167,139,250,0.6)', fontSize: '14px', letterSpacing: '6px', marginTop: '20px', fontFamily: 'monospace' }}>
             ⋯ ✦ ⋯
           </div>
         </div>
