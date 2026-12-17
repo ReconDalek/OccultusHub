@@ -201,10 +201,10 @@ export default function Grimoire({ open, onClose, openToPage = null }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <span style={{ fontSize: '16px', color: 'rgba(109,40,217,0.7)' }}>📖</span>
             <div>
-              <span style={{ fontFamily: 'Cinzel, serif', fontSize: '12px', letterSpacing: '3px', color: 'rgba(179,18,63,0.8)', display: 'block' }}>
+              <span style={{ fontFamily: 'Cinzel, serif', fontSize: '12px', letterSpacing: '3px', color: '#fca5a5', display: 'block' }}>
                 THE GRIMOIRE
               </span>
-              <span style={{ fontSize: '10px', color: '#4c1d95', letterSpacing: '0.08em' }}>
+              <span style={{ fontSize: '10px', color: '#a78bfa', letterSpacing: '0.08em' }}>
                 {foundCount} of {TOTAL} pages recovered
               </span>
             </div>
@@ -219,11 +219,11 @@ export default function Grimoire({ open, onClose, openToPage = null }) {
                 RECOVERED
               </span>
             )}
-            <span style={{ fontSize: '11px', color: '#4c1d95', letterSpacing: '0.08em' }}>
+            <span style={{ fontSize: '11px', color: '#a78bfa', letterSpacing: '0.08em' }}>
               {page + 1} / {TOTAL}
             </span>
             <button onClick={onClose} style={{
-              background: 'none', border: 'none', color: '#6d28d9',
+              background: 'none', border: 'none', color: '#a78bfa',
               cursor: 'pointer', fontSize: '16px', lineHeight: 1, padding: '2px 6px',
             }}>✕</button>
           </div>

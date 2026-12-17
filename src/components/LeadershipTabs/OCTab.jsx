@@ -1506,7 +1506,7 @@ function RotationSuggestionsSection() {
           display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'baseline', marginBottom: '20px',
           padding: '10px 14px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.02)',
         }}>
-          <span style={{ fontSize: '11px', color: "var(--text-faint)", textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          <span style={{ fontSize: '11px', color: "var(--text-muted)", textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Enabled crimes, this window
           </span>
           <span style={{ fontSize: '13px', color: "var(--text-secondary)" }}>
